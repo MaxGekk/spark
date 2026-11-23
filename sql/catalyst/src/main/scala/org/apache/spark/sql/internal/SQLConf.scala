@@ -642,6 +642,19 @@ object SQLConf {
       .intConf
       .createWithDefault(3)
 
+  val LEGACY_REORDER_GREATEST_LEAST =
+    buildConf("spark.sql.legacy.canonicalization.reorderGreatestLeast")
+      .internal()
+      .doc("When true, canonicalization reorders the operands of greatest and least of any " +
+        "type, so differently ordered calls are semantically equal although they can evaluate " +
+        "to different values when tied operands differ, such as -0.0 and 0.0, as before Spark " +
+        "4.5. When false, the operand order is kept for FLOAT, DOUBLE and strings with a " +
+        "non-binary collation, and for nested types that contain them.")
+      .version("4.5.0")
+      .withBindingPolicy(ConfigBindingPolicy.SESSION)
+      .booleanConf
+      .createWithDefault(false)
+
   val PRESERVE_ALIAS_METADATA_WHEN_COLLAPSING_PROJECTS =
     buildConf("spark.sql.optimizer.preserveAliasMetadataWhenCollapsingProjects")
     .internal()

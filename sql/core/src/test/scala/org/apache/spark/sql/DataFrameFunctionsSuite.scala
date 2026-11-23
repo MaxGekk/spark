@@ -972,6 +972,37 @@ class DataFrameFunctionsSuite extends SharedSparkSession {
     }
   }
 
+  test("SPARK-XXXXX: greatest and least in GROUP BY, and the legacy reordering conf") {
+    withTempPath { dir =>
+      val path = dir.getCanonicalPath
+      Seq((-0.0d, 0.0d, 1, 2)).toDF("d1", "d2", "i1", "i2").write.parquet(path)
+      withTempView("t") {
+        spark.read.parquet(path).createOrReplaceTempView("t")
+        val doubleQuery = "SELECT CAST(greatest(d2, d1) AS STRING) FROM t GROUP BY greatest(d1, d2)"
+        // The two operand orders differ for DOUBLE, so the select list is not grouped.
+        checkError(
+          exception = intercept[AnalysisException](sql(doubleQuery).collect()),
+          condition = "MISSING_AGGREGATION",
+          parameters = Map("expression" -> "\"d2\"", "expressionAnyValue" -> "\"any_value(d2)\""))
+        // INT keeps the reordering: tied values are identical.
+        checkAnswer(sql("SELECT greatest(i2, i1) FROM t GROUP BY greatest(i1, i2)"), Row(2))
+
+        withSQLConf(SQLConf.LEGACY_REORDER_GREATEST_LEAST.key -> "true") {
+          // The select list is matched to the grouping expression again and returns its value,
+          // which is 0.0 because grouping keys normalize -0.0 to 0.0.
+          checkAnswer(sql(doubleQuery), Row("0.0"))
+          withSQLConf(SQLConf.SUBEXPRESSION_ELIMINATION_ENABLED.key -> "true") {
+            // Subexpression elimination shares one order's value between both, as before.
+            checkAnswer(
+              spark.read.parquet(path).selectExpr(
+                "CAST(greatest(d1, d2) AS STRING)", "CAST(greatest(d2, d1) AS STRING)"),
+              Row("-0.0", "-0.0"))
+          }
+        }
+      }
+    }
+  }
+
   test("pmod") {
     val intData = Seq((7, 3), (-7, 3)).toDF("a", "b")
     checkAnswer(

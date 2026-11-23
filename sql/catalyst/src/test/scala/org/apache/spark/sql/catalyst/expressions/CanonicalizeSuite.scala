@@ -205,6 +205,22 @@ class CanonicalizeSuite extends SparkFunSuite {
     }
   }
 
+  test("SPARK-XXXXX: the legacy conf reorders Greatest and Least of every type") {
+    val key = SQLConf.LEGACY_REORDER_GREATEST_LEAST.key
+    SQLConf.get.setConfString(key, "true")
+    try {
+      Seq(Least(_), Greatest(_)).foreach { f =>
+        Seq(DoubleType, FloatType, StringType("UTF8_LCASE")).foreach { dt =>
+          val a = AttributeReference("a", dt)()
+          val b = AttributeReference("b", dt)()
+          assert(f(Seq(a, b)).semanticEquals(f(Seq(b, a))), s"$dt")
+        }
+      }
+    } finally {
+      SQLConf.get.unsetConf(key)
+    }
+  }
+
   test("SPARK-38030: Canonicalization should not remove nullability of AttributeReference" +
     " dataType") {
     val structType = StructType(Seq(StructField("name", StringType, nullable = false)))

@@ -1612,7 +1612,8 @@ case class Least(children: Seq[Expression]) extends ComplexTypeMergingExpression
   override lazy val canonicalized: Expression = {
     // On a tie the first operand wins, so the operand order decides the result when tied values
     // can differ (e.g. -0.0 and 0.0). Keep the order for such types.
-    if (resolved && TypeUtils.hasDistinguishableTies(dataType)) {
+    if (resolved && TypeUtils.hasDistinguishableTies(dataType) &&
+        !SQLConf.get.getConf(SQLConf.LEGACY_REORDER_GREATEST_LEAST)) {
       withCanonicalizedChildren
     } else {
       Least(orderCommutative({ case Least(children) => children }))
@@ -1713,7 +1714,8 @@ case class Greatest(children: Seq[Expression]) extends ComplexTypeMergingExpress
   override lazy val canonicalized: Expression = {
     // On a tie the first operand wins, so the operand order decides the result when tied values
     // can differ (e.g. -0.0 and 0.0). Keep the order for such types.
-    if (resolved && TypeUtils.hasDistinguishableTies(dataType)) {
+    if (resolved && TypeUtils.hasDistinguishableTies(dataType) &&
+        !SQLConf.get.getConf(SQLConf.LEGACY_REORDER_GREATEST_LEAST)) {
       withCanonicalizedChildren
     } else {
       Greatest(orderCommutative({ case Greatest(children) => children }))
