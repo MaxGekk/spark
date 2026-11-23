@@ -940,6 +940,38 @@ class DataFrameFunctionsSuite extends SharedSparkSession {
     )
   }
 
+  test("SPARK-XXXXX: greatest and least keep their operand order when ties are distinguishable") {
+    // On a tie greatest and least return the first operand. -0.0 and 0.0 are equal in SQL
+    // order, and so are 'a' and 'A' under UTF8_LCASE, so each operand order has its own answer,
+    // and subexpression elimination must not reuse one order's value for the other.
+    withTempPath { dir =>
+      val path = dir.getCanonicalPath
+      Seq((-0.0d, 0.0d, -0.0f, 0.0f, "a", "A"))
+        .toDF("d1", "d2", "f1", "f2", "s1", "s2")
+        .write.parquet(path)
+      val pairs = Seq(("d1", "d2"), ("f1", "f2"),
+        ("s1 COLLATE UTF8_LCASE", "s2 COLLATE UTF8_LCASE"))
+      val exprs = pairs.flatMap { case (x, y) =>
+        Seq(s"greatest($x, $y)", s"greatest($y, $x)", s"least($x, $y)", s"least($y, $x)")
+      }.map(e => s"CAST($e AS STRING)")
+      val expected = Row(
+        "-0.0", "0.0", "-0.0", "0.0",
+        "-0.0", "0.0", "-0.0", "0.0",
+        "a", "A", "a", "A")
+      val paths = Seq(
+        Seq(SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "true"),
+        Seq(SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
+          SQLConf.CODEGEN_FACTORY_MODE.key -> "CODEGEN_ONLY"),
+        Seq(SQLConf.WHOLESTAGE_CODEGEN_ENABLED.key -> "false",
+          SQLConf.CODEGEN_FACTORY_MODE.key -> "NO_CODEGEN"))
+      for (cse <- Seq("true", "false"); confs <- paths) {
+        withSQLConf((SQLConf.SUBEXPRESSION_ELIMINATION_ENABLED.key -> cse) +: confs: _*) {
+          checkAnswer(spark.read.parquet(path).selectExpr(exprs: _*), expected)
+        }
+      }
+    }
+  }
+
   test("pmod") {
     val intData = Seq((7, 3), (-7, 3)).toDF("a", "b")
     checkAnswer(

@@ -25,7 +25,7 @@ import org.apache.spark.sql.catalyst.dsl.plans._
 import org.apache.spark.sql.catalyst.plans.logical.Range
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.internal.SQLConf.MULTI_COMMUTATIVE_OP_OPT_THRESHOLD
-import org.apache.spark.sql.types.{BooleanType, Decimal, DecimalType, DoubleType, IntegerType, LongType, StringType, StructField, StructType, TimestampNTZType, TimestampType}
+import org.apache.spark.sql.types.{ArrayType, BooleanType, Decimal, DecimalType, DoubleType, FloatType, IntegerType, LongType, StringType, StructField, StructType, TimestampNTZType, TimestampType}
 
 class CanonicalizeSuite extends SparkFunSuite {
 
@@ -182,6 +182,26 @@ class CanonicalizeSuite extends SparkFunSuite {
       assert(nestedExpr1.canonicalized == nestedExpr2.canonicalized)
       assert(nestedExpr1.canonicalized != nestedExpr3.canonicalized)
       assert(nestedExpr2.canonicalized != nestedExpr3.canonicalized)
+    }
+  }
+
+  test("SPARK-XXXXX: Greatest and Least keep the operand order if ties are distinguishable") {
+    val lcase = StringType("UTF8_LCASE")
+    Seq(Least(_), Greatest(_)).foreach { f =>
+      // Tied values of these types can differ, so the first operand decides the result.
+      Seq(DoubleType, FloatType, lcase, ArrayType(DoubleType),
+          StructType(Seq(StructField("s", lcase)))).foreach { dt =>
+        val a = AttributeReference("a", dt)()
+        val b = AttributeReference("b", dt)()
+        assert(!f(Seq(a, b)).semanticEquals(f(Seq(b, a))), s"$dt")
+        assert(f(Seq(a, b)).semanticEquals(f(Seq(a, b))), s"$dt")
+      }
+      // Tied values of these types are identical, so the order does not matter.
+      Seq(IntegerType, LongType, DecimalType(10, 2), StringType, TimestampType).foreach { dt =>
+        val a = AttributeReference("a", dt)()
+        val b = AttributeReference("b", dt)()
+        assert(f(Seq(a, b)).semanticEquals(f(Seq(b, a))), s"$dt")
+      }
     }
   }
 

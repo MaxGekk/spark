@@ -125,6 +125,21 @@ object TypeUtils extends QueryErrorsBase {
   }
 
   /**
+   * Returns true if two values of the type can be equal in its ordering and still differ, e.g.
+   * -0.0 and 0.0, two NaNs, or 'a' and 'A' under a case-insensitive collation. An expression
+   * that picks one of two tied values then returns a different value for each pick.
+   */
+  def hasDistinguishableTies(dataType: DataType): Boolean = dataType match {
+    case FloatType | DoubleType => true
+    case s: StringType => !s.supportsBinaryEquality
+    case ArrayType(et, _) => hasDistinguishableTies(et)
+    case MapType(kt, vt, _) => hasDistinguishableTies(kt) || hasDistinguishableTies(vt)
+    case StructType(fields) => fields.exists(f => hasDistinguishableTies(f.dataType))
+    case udt: UserDefinedType[_] => hasDistinguishableTies(udt.sqlType)
+    case _ => false
+  }
+
+  /**
    * Returns true if the equals method of the elements of the data type is implemented properly.
    * This also means that they can be safely used in collections relying on the equals method,
    * as sets or maps.
