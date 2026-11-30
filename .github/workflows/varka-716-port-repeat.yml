@@ -92,17 +92,22 @@ jobs:
         name: varka-716-build
         path: target
     - run: ./dev/varka_matrix_archive.sh unpack target/varka-build.tar target/varka-matrix
-    - name: The test, three fresh JVMs per configuration
+    - name: The test beside a heavy unit, as in a matrix bin (two JVMs on the runner's cores)
       run: |
-        for rep in 1 2 3; do
+        ./dev/varka_matrix.sh --skip-build --build-dir target/varka-matrix --runs-only \
+          --out out/companion --module catalyst --suites VarkaIrFuzzSuite,VarkaOperatorCensusSuite \
+          --jvm-arg -Dvarka.series.size=4 > out/companion.log 2>&1 &
+        companion=$!
+        for rep in 1 2 3 4; do
           ./dev/varka_matrix.sh --skip-build --build-dir target/varka-matrix --runs-only \
             --out "out/r$rep" --module catalyst --suites VarkaMathPortSuite \
             --config useAVX=3 --config truncDate=RECOMPOSE \
             --test "each port's kernel answers StrictMath" \
             --jvm-arg -Dvarka.series.size=4 > "out/r$rep.log" 2>&1 || echo "rep $rep exit $?"
+          kill -0 $companion 2>/dev/null && echo "rep $rep ran beside the companion" || echo "rep $rep ran alone"
         done
+        wait $companion || echo "companion exit $?"
         grep -h "CPU:" out/platform/* || true
-        grep -hE '^(defaults|useAVX|truncDate)' out/r*.log || true
         grep -rh -A2 'FAILED \*\*\*' out --include=run.log | head -20 || true
     - uses: actions/upload-artifact@v4
       if: always()
