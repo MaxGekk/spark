@@ -1,0 +1,110 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# DIAGNOSTIC, never to merge (row 716): VarkaMathPortSuite's sampled-differential test, repeated
+# in fresh JVMs on many hosted runners, each recording its CPU, to find where the ports' kernels
+# answer wrong bits now and then (seen twice on an AMD EPYC 9V74 at 512 bits).
+name: Varka 716 port repeat (diagnostic)
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'how many runner jobs'
+        default: '24'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/cache@v4
+      with:
+        path: |
+          build/apache-maven-*
+          build/*.jar
+          ~/.sbt
+        key: build-${{ hashFiles('**/pom.xml', 'project/build.properties', 'build/mvn', 'build/sbt', 'build/sbt-launch-lib.bash', 'build/spark-build-info') }}
+        restore-keys: build-
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/coursier
+        key: varka-option-matrix-coursier-${{ hashFiles('**/pom.xml', '**/plugins.sbt') }}
+        restore-keys: varka-option-matrix-coursier-
+    - run: if [ -f sql/varka/ci/sbt-repositories ]; then install -D -m 0644 sql/varka/ci/sbt-repositories ~/.sbt/repositories; fi
+    - uses: actions/setup-java@v5
+      with:
+        distribution: zulu
+        java-version: '25'
+    - uses: ./.github/actions/install-varka-engine
+      with:
+        cache: true
+    - name: Build catalyst's test classes
+      run: ./dev/varka_matrix.sh --build-only --module catalyst --out target/varka-matrix
+    - run: ./dev/varka_matrix_archive.sh pack target/varka-matrix target/varka-build.tar
+    - uses: actions/upload-artifact@v4
+      with:
+        name: varka-716-build
+        path: target/varka-build.tar
+        retention-days: 1
+        compression-level: 1
+    - id: ids
+      run: echo "ids=$(python3 -c "import json; print(json.dumps(list(range(1, ${{ inputs.jobs }} + 1))))")" >> "$GITHUB_OUTPUT"
+  repeat:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.build.outputs.ids) }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/setup-java@v5
+      with:
+        distribution: zulu
+        java-version: '25'
+    - uses: ./.github/actions/record-runner-platform
+      with:
+        dir: out/platform
+    - uses: actions/download-artifact@v4
+      with:
+        name: varka-716-build
+        path: target
+    - run: ./dev/varka_matrix_archive.sh unpack target/varka-build.tar target/varka-matrix
+    - name: The test, three fresh JVMs per configuration
+      run: |
+        for rep in 1 2 3; do
+          ./dev/varka_matrix.sh --skip-build --build-dir target/varka-matrix --runs-only \
+            --out "out/r$rep" --module catalyst --suites VarkaMathPortSuite \
+            --config useAVX=3 --config truncDate=RECOMPOSE \
+            --test "each port's kernel answers StrictMath" \
+            --jvm-arg -Dvarka.series.size=4 > "out/r$rep.log" 2>&1 || echo "rep $rep exit $?"
+        done
+        grep -h "CPU:" out/platform/* || true
+        grep -hE '^(defaults|useAVX|truncDate)' out/r*.log || true
+        grep -rh -A2 'FAILED \*\*\*' out --include=run.log | head -20 || true
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: varka-716-repeat-${{ matrix.id }}
+        path: out
+        retention-days: 7
