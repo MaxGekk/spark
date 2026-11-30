@@ -19,6 +19,8 @@
 # answer wrong bits now and then (seen twice on an AMD EPYC 9V74 at 512 bits).
 name: Varka 716 port repeat (diagnostic)
 on:
+  push:
+    branches: [varka-716-port-repeat-diag]
   workflow_dispatch:
     inputs:
       jobs:
@@ -66,7 +68,7 @@ jobs:
         retention-days: 1
         compression-level: 1
     - id: ids
-      run: echo "ids=$(python3 -c "import json; print(json.dumps(list(range(1, ${{ inputs.jobs }} + 1))))")" >> "$GITHUB_OUTPUT"
+      run: echo "ids=$(python3 -c "import json; print(json.dumps(list(range(1, ${{ inputs.jobs || '24' }} + 1))))")" >> "$GITHUB_OUTPUT"
   repeat:
     needs: build
     runs-on: ubuntu-latest
