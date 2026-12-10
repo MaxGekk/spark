@@ -489,7 +489,7 @@ public sealed interface VarkaVectorIR
    * a record's generated {@code hashCode} gives them ({@code 31 * h + hashCode(component)} from
    * zero), with a child's hash its cached one, so computing it reads each child once.
    */
-  private static int hashOf(Object... components) {
+  static int hashOf(Object... components) {
     int h = 0;
     for (Object c : components) {
       h = 31 * h + Objects.hashCode(c);
@@ -1194,7 +1194,8 @@ public sealed interface VarkaVectorIR
    * <p>At a floating lane the bounds are the lane's own bits, a float's sign-extended, built by
    * {@link #floating} and read back by {@link #loValue} and {@link #hiValue}: an IEEE value, never
    * a NaN, compared by IEEE, so that a NaN lane is outside every bound and both zeros are inside
-   * any bound that holds one ({@code VARKA-343.md} 2.4).
+   * any bound that holds one ({@code VARKA-343.md} 2.4). The integral lanes' bytes and renderings
+   * are the ones they were.
    */
   record GuardedRange(VarkaVectorIR child, long lo, long hi, Overflow mode, int hash)
       implements VarkaVectorIR {
@@ -1239,6 +1240,7 @@ public sealed interface VarkaVectorIR
           getClass().getSimpleName() + (mode == Overflow.NULL ? "/NULL/" : "/") + laneType(),
           FILLS_NOTHING, RESTRICTS_NOTHING, LongNarrowReader.NONE);
     }
+
 
     /**
      * {@code child}, on a floating lane, guarded by the values {@code [lo, hi]}, each exactly a
@@ -1426,7 +1428,8 @@ public sealed interface VarkaVectorIR
    * {@code F2I} and {@code D2I} are admitted at every level, and {@code F2L} and {@code D2L} at
    * level 3 until their AVX2 form is built (row 343).
    */
-  record ConvertLane(VarkaVectorIR child, LaneType target, int hash) implements VarkaVectorIR {
+  record ConvertLane(VarkaVectorIR child, LaneType target, boolean portK, int hash)
+      implements VarkaVectorIR {
     @Override public String toString() { return VarkaVectorIR.boundedToString(this); }
     public ConvertLane {
       Objects.requireNonNull(target, "target");
@@ -1437,10 +1440,22 @@ public sealed interface VarkaVectorIR
             + " one, not " + from + " to " + target + ", from a "
             + child.getClass().getSimpleName());
       }
-      hash = hashOf(child, target);
+      hash = hashOf(child, target, portK);
     }
 
-    public ConvertLane(VarkaVectorIR child, LaneType target) { this(child, target, 0); }
+    public ConvertLane(VarkaVectorIR child, LaneType target) {
+      this(child, target, false, 0);
+    }
+
+    /**
+     * The conversion of a fdlibm math port's reduction accumulator to the long lane
+     * ({@code VarkaMathPort.reduce}), marked so {@code VarkaKernelPlan} does not refuse it at
+     * the unknown emit level: the port reads the level's form itself and its D2L is correct at
+     * every level, one convertShape at 3 and the JVM's {@code convert} below it.
+     */
+    public ConvertLane(VarkaVectorIR child, LaneType target, boolean portK) {
+      this(child, target, portK, 0);
+    }
     @Override public int hashCode() { return hash; }
 
     @Override
@@ -1448,9 +1463,15 @@ public sealed interface VarkaVectorIR
       // One lanewise op, the conversion; a long converted to a floating lane is one
       // convertShape at level 3, and below it the default AVX2 form; another L2F form the
       // options choose is weighed by VarkaEmitBudget.weightOf's overload, which reads them.
-      int weight = child.laneType() != LaneType.LONG ? 1
-          : target == LaneType.FLOAT
-              ? VarkaConversionLowering.ODD_CALLS : VarkaConversionLowering.SPLIT_CALLS;
+      // A floating lane converted to the long one weighs the assembly under every arm, and an
+      // F2L one its exact F2D first.
+      int weight = child.laneType() == LaneType.LONG
+          ? (target == LaneType.FLOAT
+              ? VarkaConversionLowering.ODD_CALLS : VarkaConversionLowering.SPLIT_CALLS)
+          : VarkaConversionLowering.toLong(this)
+              ? VarkaConversionLowering.ASSEMBLY_CALLS
+                  + (child.laneType() == LaneType.FLOAT ? 1 : 0)
+              : 1;
       return new VarkaNodeProps(NEVER, false, STRICT, weight, getClass().getSimpleName(),
           FILLS_NOTHING, RESTRICTS_NOTHING, LongNarrowReader.NONE);
     }
@@ -3895,8 +3916,8 @@ public sealed interface VarkaVectorIR
       case GuardedRange n -> "(guardedRange" + guardTag(n) + " " + kid.apply(n.child()) + " "
           + n.lo() + " " + n.hi() + ")";
       case WidenLane n -> "(widen:" + n.target().name() + " " + kid.apply(n.child()) + ")";
-      case ConvertLane n -> "(convert:" + n.target().name() + " " + kid.apply(n.child())
-          + ")";
+      case ConvertLane n -> (n.portK() ? "(convertK:" : "(convert:")
+          + n.target().name() + " " + kid.apply(n.child()) + ")";
       case ReinterpretLane n -> "(bits:" + n.target().name() + " " + kid.apply(n.child())
           + ")";
       case NarrowLane n -> "(narrow:" + n.target().name() + " " + kid.apply(n.child()) + ")";
@@ -4024,8 +4045,8 @@ public sealed interface VarkaVectorIR
           + lineOf.applyAsInt(n.child()) + ")";
       case NarrowLane n -> "(narrow:" + n.target().name() + " "
           + lineOf.applyAsInt(n.child()) + ")";
-      case ConvertLane n -> "(convert:" + n.target().name() + " "
-          + lineOf.applyAsInt(n.child()) + ")";
+      case ConvertLane n -> (n.portK() ? "(convertK:" : "(convert:")
+          + n.target().name() + " " + lineOf.applyAsInt(n.child()) + ")";
       case ReinterpretLane n -> "(bits:" + n.target().name() + " "
           + lineOf.applyAsInt(n.child()) + ")";
       case WidenDecimal n -> "(wdec " + lineOf.applyAsInt(n.child()) + ")";
@@ -4558,7 +4579,7 @@ public sealed interface VarkaVectorIR
       case GuardedDay n -> new GuardedDay(children[0]);
       case GuardedRange n -> new GuardedRange(children[0], n.lo(), n.hi(), n.mode());
       case WidenLane n -> new WidenLane(children[0], n.target());
-      case ConvertLane n -> new ConvertLane(children[0], n.target());
+      case ConvertLane n -> new ConvertLane(children[0], n.target(), n.portK());
       case ReinterpretLane n -> new ReinterpretLane(children[0], n.target());
       case NarrowLane n -> new NarrowLane(children[0], n.target());
       case WidenDecimal n -> new WidenDecimal(children[0]);
