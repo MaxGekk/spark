@@ -293,13 +293,13 @@ A form is *fused* where the compiler fuses it at emit level 2, the level an x86 
 | `ShortType` (`short`) | SHORT, INT | 79 | 54 | 3 | plumbing 4, semantics 18 | 0 | 61 |
 | `IntegerType` (`int`) | INT | 94 | 69 | 3 | plumbing 4, semantics 18 | 0 | 142 |
 | `LongType` (`bigint`) | LONG | 89 | 64 | 3 | plumbing 5, semantics 17 | 0 | 113 |
-| `FloatType` (`float`) | FLOAT | 68 | 42 | 3 | plumbing 5, semantics 18 | 0 | 73 |
-| `DoubleType` (`double`) | DOUBLE | 104 | 77 | 3 | plumbing 4, semantics 19, ulp 1 | 0 | 122 |
+| `FloatType` (`float`) | FLOAT | 68 | 42 | 3 | plumbing 5, semantics 18 | 0 | 74 |
+| `DoubleType` (`double`) | DOUBLE | 104 | 77 | 3 | plumbing 4, semantics 19, ulp 1 | 0 | 123 |
 | `DecimalType` (`dec`) | LONG, words per value: 1 to precision 18, 2 to precision 38 | 68 | 4 | 40 | plumbing 3, semantics 21 | 3 | 172: 103 to precision 18, 69 at precision 19 to 38 |
 | `DateType` (`date`) | INT | 63 | 51 | 1 | plumbing 1, semantics 10 | 0 | 109 |
 | `TimestampNTZType` (`ntz`) | LONG | 54 | 52 | 0 | plumbing 1, semantics 1 | 0 | 81 |
 | `TimeType` (`time`) | LONG | 49 | 36 | 3 | plumbing 1, semantics 9 | 0 | 49 |
-| `YearMonthIntervalType` (`ym`) | INT | 56 | 42 | 2 | plumbing 3, semantics 9 | 1 | 43 |
+| `YearMonthIntervalType` (`ym`) | INT | 56 | 42 | 2 | plumbing 3, semantics 9 | 1 | 46 |
 | `DayTimeIntervalType` (`dt`) | LONG | 59 | 41 | 2 | plumbing 5, semantics 11 | 0 | 41 |
 
 #### By family
@@ -1404,6 +1404,9 @@ The *Switches* column names the family switches that keep the row off Varka, eac
 | `radians(s1)` | `floatingArithmetic`, `floatingCast` |  |  | per-lane: mask broadcast, other, mask logic, mask test, compare to mask, load or store |
 | `signum(ym)` | `floatingArithmetic` |  | the months' sign as a double: (m > 0) - (m < 0) on the int lane, then I2D, so a zero is +0.0 and a null null | per-lane: mask broadcast, other, mask logic, mask test, compare to mask, load or store |
 | `signum(dt)` | `floatingArithmetic` |  | the microseconds' sign on the long lane, narrowed to the int lane, then I2D: no conversion from a long | per-lane: compare to mask, masked operation, mask cast, mask broadcast, other, mask logic, load or store, mask test |
+| `ym * x` | `interval` | `x BETWEEN -0.5D AND 0.5D` | the double product, guarded to the doubles whose HALF_UP fits the int, truncated by D2I and stepped away from zero at a half; outside the guard, NaN and the infinities among it, the batch declines, as Spark raises | per-lane: compare to mask, mask logic, mask broadcast, mask cast, mask test, other, load or store |
+| `ym * f` | `interval` | `f BETWEEN -0.5F AND 0.5F` | the float factor widened exactly, then the same rounding | per-lane: compare to mask, mask logic, mask broadcast, mask cast, mask test, other |
+| `ym * 0.5D` | `interval` | `ym BETWEEN INTERVAL '-178956970-8' YEAR TO MONTH AND INTERVAL '178956970-7' YEAR TO MONTH` | a literal factor, every odd month count a tie | per-lane: compare to mask, mask logic, mask broadcast, mask cast, mask test, other |
 
 #### Floating remainder
 
@@ -1905,14 +1908,14 @@ operands (a row counts once for each type it reads):
 | `byte` | 63 | 0 | 0 | 1 | 0 | 8 | 54 |
 | `date` | 130 | 17 | 0 | 0 | 1 | 0 | 112 |
 | `dec` | 183 | 1 | 50 | 72 | 1 | 0 | 59 |
-| `double` | 137 | 0 | 0 | 1 | 10 | 0 | 126 |
+| `double` | 139 | 0 | 0 | 1 | 10 | 0 | 128 |
 | `dt` | 48 | 2 | 0 | 11 | 0 | 0 | 35 |
-| `float` | 74 | 0 | 0 | 0 | 0 | 0 | 74 |
+| `float` | 75 | 0 | 0 | 0 | 0 | 0 | 75 |
 | `int` | 205 | 14 | 0 | 7 | 5 | 1 | 178 |
 | `ntz` | 81 | 0 | 0 | 11 | 0 | 0 | 70 |
 | `short` | 61 | 0 | 0 | 1 | 0 | 8 | 52 |
 | `time` | 50 | 6 | 0 | 1 | 1 | 2 | 40 |
-| `ym` | 46 | 7 | 0 | 2 | 0 | 2 | 35 |
+| `ym` | 49 | 7 | 0 | 2 | 0 | 2 | 38 |
 <!-- END generated verification counts -->
 
 ## Glossary
