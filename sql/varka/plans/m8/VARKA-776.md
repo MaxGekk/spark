@@ -131,8 +131,8 @@ by height; and a node that changes its operand's lane is never the cut (a cut at
 boxed a vector in every piece, a cut one node away did not).
 
 The haversine kernel with all five ports emits as three groups: masked loops of 4,662, 3,497 and
-6,076 bytes at 256 bits and 5,098, 3,822 and 6,182 at 512 (dense 2,849 to 4,239; epilogues a little
-more), every method under 8,000. Each piece carries 311 to 471 Vector API call sites, over C1's
+6,076 bytes at 256 bits and 5,095, 3,822 and 6,185 at 512 (dense 2,849 to 4,236; the largest
+epilogue 6,270), every method under 8,000. Each piece carries 311 to 471 Vector API call sites, over C1's
 93, so C1 refuses every piece and each runs interpreted until C2 compiles it, as the kernel with
 the `atan2` call does (`-XX:+PrintCompilation`). Its bits equal vanilla Spark's on 33,696 rows of
 random, special and null inputs at lengths 1 to 4,099 (three NaN-payload rows differ, as they do
