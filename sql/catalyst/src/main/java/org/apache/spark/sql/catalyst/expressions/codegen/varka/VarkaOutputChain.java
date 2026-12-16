@@ -30,43 +30,33 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Col
 import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Cond;
 
 /**
- * One output over the method budget, cut into a chain of groups (VARKA-776). The size loop asks
- * {@link #cut} when an output is a group of its own and still over the budget, and the emission
- * asks it for an output over its depth cap, in place of declining either.
+ * One output over a limit of one method, cut into a chain of groups (VARKA-776). The size loop asks
+ * {@link #cut} for an output that is a group of its own and still over the byte budget, and the
+ * emission asks it for an output over its depth cap, in place of declining either.
  *
  * <p>A cut at node {@code X} of output {@code o} appends a <i>hidden output</i>, the root
- * {@code X}, which the kernel's scratch holds one plane of, and rewrites {@code o}'s tree with
- * every {@code X} replaced by a <i>hidden column</i>: a {@link ColumnRef} of an ordinal past the
- * kernel's real inputs, read from that plane. Hidden outputs are the last outputs and hidden
- * columns the last columns, so every array a caller passes keeps its meaning, and the pieces are
- * ordinary groups the driver runs in order, loop after loop and epilogue after epilogue, so a
- * piece finds every row its producer stored. No vector crosses a call: a value crosses as a plane
- * of the batch's length.
- *
- * <p><b>Why the word needs nothing.</b> A masked consumer that loads {@code X} never visits its
- * subtree, so {@code X}'s validity word is not computed there; the hidden column's word is the
- * constant all-true. That is sound where the output's own word is a pure AND of input words, which
- * the driver's bitmap pass writes from the original tree before any loop runs ({@link Chain#words
- * the original word}): a lane valid at the output has every input word set, so every word below
- * it is set and the hidden column's constant is the true one, and a lane not valid is undefined
- * by the engine contract. The same argument needs no node to read a word for a value (a
- * {@code greatest}, an {@code IfElse}), which is why the output's word being pure and uniform is
- * required, and no guard to condemn a lane by a garbage value, which is why no node of the tree
- * may be guarded. Only a floating lane is cut, where no checked operation reads a word.
+ * {@code X}, and rewrites {@code o}'s tree with every {@code X} replaced by a <i>hidden column</i>,
+ * a {@link ColumnRef} of an ordinal past the kernel's real inputs. The hidden output writes its
+ * values and its validity bits to two planes of the kernel's scratch, and the hidden column reads
+ * them as a column with nulls. Hidden outputs are the last outputs and hidden columns the last
+ * columns, so every array a caller passes keeps its meaning, and the pieces are ordinary groups the
+ * driver runs in order, loop after loop and epilogue after epilogue, so a piece finds every row its
+ * producer stored. No vector crosses a call: a value crosses as a plane of the batch's length.
  */
 final class VarkaOutputChain {
 
   private VarkaOutputChain() {}
 
-  /** The most hidden columns a kernel takes: each is a plane of the batch in the scratch. */
+  /** The most hidden columns a kernel takes: each is two planes of the batch in the scratch. */
   static final int MAX_LINKS = 8;
 
   /**
    * What an emission knows of its chain: the real inputs and outputs the caller passes arrays
-   * for, the original word of each output that was cut where it was pure, and the depth cap of
-   * each piece, which is its output's own: a piece that holds no port would otherwise take the
-   * lane's cap, shorter than the one the tree was admitted under. {@link #NONE} for a kernel
-   * with no chain, whose hidden ordinals are past any ordinal.
+   * for, the word an output that was cut had when it was a pure function of the inputs' bitmaps
+   * (the driver's bitmap pass still writes it, over the real inputs), and the depth cap of each
+   * piece, its output's own: a piece that holds no port would otherwise take the lane's cap,
+   * shorter than the one the tree was admitted under. {@link #NONE} for a kernel with no chain,
+   * whose hidden ordinals are past any ordinal.
    */
   record Chain(int realInputs, int realOutputs, Map<Integer, WordExpr> words,
       Map<Integer, Integer> caps) {
@@ -96,134 +86,96 @@ final class VarkaOutputChain {
 
   /**
    * The cut of output {@code o} of {@code outputs}, as analysed by {@code analysis} under
-   * {@code chain}, or empty where none helps: a shape the argument above does not cover, or no
-   * node whose cut makes both pieces smaller than the whole - lighter by the weights of
-   * {@link VarkaEmitBudget#weightOf}, or with {@code byDepth} shallower, which is what an output
-   * over its depth cap is cut by.
+   * {@code chain}, or empty where none helps: a shape the chain does not cover, or no node whose
+   * cut makes both pieces smaller than the whole - lighter by {@link VarkaEmitBudget#weightOf}, or
+   * with {@code byDepth} shallower, which is what an output over its depth cap is cut by.
    */
   static Optional<Cut> cut(List<VarkaVectorIR> outputs, int o, int numInputs, Analysis analysis,
       Chain chain, boolean byDepth) {
     VarkaEmitOptions options = analysis.options;
     VarkaVectorIR root = outputs.get(o);
-    int links = chain.links(numInputs);
-    if (!options.validityByBitmap() || !options.cse() || links >= MAX_LINKS
+    if (!options.validityByBitmap() || !options.cse() || chain.links(numInputs) >= MAX_LINKS
         || numInputs >= VarkaEmitBudget.MAX_INPUTS || analysis.narrowGroups() != 1
-        || analysis.lanes == 0 || analysis.lane.byteStride != Long.BYTES || root instanceof Cond
+        || analysis.lanes == 0 || !stridesAsPlane(analysis.lane) || root instanceof Cond
         || VarkaVectorIR.writesBitmaps(root)) {
       return Optional.empty();
     }
-    boolean hidden = chain != Chain.NONE && chain.hiddenOutput(o);
     // Nothing in the tree may be guarded: a guard under an arm condemns by the lanes the arm
     // selects, which the piece that holds the guard alone cannot know (VARKA-79 3.3).
     Set<VarkaVectorIR> tree = new LinkedHashSet<>();
     Analysis.collectReached(root, tree);
-    for (VarkaVectorIR node : tree) {
-      if (analysis.refusals.containsKey(node)) {
-        return Optional.empty();
-      }
+    if (tree.stream().anyMatch(analysis.refusals::containsKey)) {
+      return Optional.empty();
     }
-    VarkaVectorIR best =
-        byDepth ? chooseByDepth(root, tree, analysis) : choose(root, tree, analysis);
+    VarkaVectorIR best = choose(root, tree, analysis, byDepth);
     if (best == null) {
       return Optional.empty();
     }
-    ColumnRef column = new ColumnRef(numInputs, best.laneType());
     List<VarkaVectorIR> rewritten = new ArrayList<>(outputs);
-    rewritten.set(o, substitute(root, best, column, new HashMap<>()));
+    rewritten.set(o, substitute(root, best, new ColumnRef(numInputs, best.laneType()),
+        new HashMap<>()));
     rewritten.add(best);
     Map<Integer, WordExpr> words = new HashMap<>(chain.words());
     Map<Integer, Integer> caps = new HashMap<>(chain.caps());
     int cap = caps.getOrDefault(o, VarkaEmitBudget.chainDepthCap(options, root));
     caps.put(o, cap);
     caps.put(outputs.size(), cap);
-    int realInputs = chain == Chain.NONE ? numInputs : chain.realInputs();
-    int realOutputs = chain == Chain.NONE ? outputs.size() : chain.realOutputs();
-    if (!hidden && !words.containsKey(o)) {
-      // The word the output had before its first cut, where it was a pure function of the inputs'
-      // bitmaps: the driver's bitmap pass still writes it, over the real inputs.
-      WordExpr word = analysis.pureWord.get(root);
-      if (word != null) {
-        words.put(o, word);
-      }
+    boolean first = chain == Chain.NONE;
+    if (!words.containsKey(o) && !(!first && chain.hiddenOutput(o))
+        && analysis.pureWord.get(root) != null) {
+      words.put(o, analysis.pureWord.get(root));
     }
     return Optional.of(new Cut(List.copyOf(rewritten), numInputs + 1,
-        new Chain(realInputs, realOutputs, words, caps)));
+        new Chain(first ? numInputs : chain.realInputs(),
+            first ? outputs.size() : chain.realOutputs(), words, caps)));
+  }
+
+  /** Whether a value of {@code lane} takes one plane of the scratch at the drive lane's stride. */
+  private static boolean stridesAsPlane(Lane lane) {
+    return lane.byteStride == Long.BYTES;
   }
 
   /**
-   * The node whose cut leaves the lightest heavier piece, or null where no cut makes both pieces
-   * lighter than the tree. A candidate is a value node of the drive lane with operands - not the
-   * root, a leaf or a condition. The producer is the node's subtree; the consumer is every node
-   * the root reaches without passing the node, with the node itself a leaf.
+   * The node whose cut leaves the smaller larger piece, or null where no cut makes both pieces
+   * smaller than the tree. A candidate is a value node with operands, not the root, whose lane
+   * takes a plane and has the drive lane's count. The producer is the node's subtree; the consumer
+   * is the root's tree with the node a leaf. A piece is as heavy as its nodes' weights, or as high
+   * as its tree {@code byDepth}.
    */
   private static VarkaVectorIR choose(VarkaVectorIR root, Set<VarkaVectorIR> tree,
-      Analysis analysis) {
-    long total = 0;
-    for (VarkaVectorIR node : tree) {
-      total += VarkaEmitBudget.weightOf(node);
-    }
+      Analysis analysis, boolean byDepth) {
     VarkaVectorIR best = null;
-    long bestHeavier = total;
+    long bestLarger = size(root, null, byDepth);
     for (VarkaVectorIR node : tree) {
+      Lane lane = Lane.of(node.laneType());
       if (node == root || node instanceof Cond || VarkaVectorIR.childrenOf(node).length == 0
-          || Lane.of(node.laneType()).byteStride != Long.BYTES
-          || !analysis.sameCount(Lane.of(node.laneType()))
-          || VarkaEmitBudget.weightOf(node) <= 0) {
+          || !stridesAsPlane(lane) || !analysis.sameCount(lane)
+          || (!byDepth && VarkaEmitBudget.weightOf(node) <= 0)) {
         continue;
       }
-      Set<VarkaVectorIR> below = new HashSet<>();
-      Analysis.collectReached(node, below);
-      Set<VarkaVectorIR> above = new HashSet<>();
-      reachAvoiding(root, node, above);
-      long producer = 0;
-      for (VarkaVectorIR n : below) {
-        producer += VarkaEmitBudget.weightOf(n);
-      }
-      long consumer = 0;
-      for (VarkaVectorIR n : above) {
-        consumer += VarkaEmitBudget.weightOf(n);
-      }
-      long heavier = Math.max(producer, consumer);
-      if (heavier < bestHeavier) {
+      long larger = Math.max(size(node, null, byDepth), size(root, node, byDepth));
+      if (larger < bestLarger) {
         best = node;
-        bestHeavier = heavier;
+        bestLarger = larger;
       }
     }
     return best;
   }
 
-  /**
-   * The node whose cut leaves the shallower deeper piece, or null where no cut makes both pieces
-   * shallower than the tree: the producer is the node's subtree, the consumer the rest with the
-   * node a leaf. The same candidates as {@link #choose}.
-   */
-  private static VarkaVectorIR chooseByDepth(VarkaVectorIR root, Set<VarkaVectorIR> tree,
-      Analysis analysis) {
-    Map<VarkaVectorIR, Integer> heights = new HashMap<>();
-    int whole = height(root, null, heights);
-    VarkaVectorIR best = null;
-    int bestDeeper = whole;
-    for (VarkaVectorIR node : tree) {
-      if (node == root || node instanceof Cond || VarkaVectorIR.childrenOf(node).length == 0
-          || Lane.of(node.laneType()).byteStride != Long.BYTES
-          || !analysis.sameCount(Lane.of(node.laneType()))) {
-        continue;
-      }
-      int producer = height(node, null, heights);
-      int consumer = height(root, node, new HashMap<>());
-      int deeper = Math.max(producer, consumer);
-      if (deeper < bestDeeper) {
-        best = node;
-        bestDeeper = deeper;
-      }
+  /** The weight or the height of {@code from}'s tree, with {@code leaf} a leaf if it is given. */
+  private static long size(VarkaVectorIR from, VarkaVectorIR leaf, boolean byDepth) {
+    if (byDepth) {
+      return height(from, leaf, new HashMap<>());
     }
-    return best;
+    Set<VarkaVectorIR> nodes = new HashSet<>();
+    reachAvoiding(from, leaf, nodes);
+    return nodes.stream().mapToLong(VarkaEmitBudget::weightOf).sum();
   }
 
   /** The height of {@code node} as the analysis counts it, a leaf being 0 and {@code leaf} one. */
   private static int height(VarkaVectorIR node, VarkaVectorIR leaf,
       Map<VarkaVectorIR, Integer> memo) {
-    if (leaf != null && node.equals(leaf)) {
+    if (node.equals(leaf)) {
       return 0;
     }
     Integer known = memo.get(node);

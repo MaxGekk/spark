@@ -1,4 +1,4 @@
-# VARKA-776: One output over the method budget, emitted as a chain of methods
+# VARKA-776: One output over a method's limits, emitted as a chain of groups
 
 Row 776 is in `m8/PLAN.md` section 3. It was filed on 13 December 2026 from `m8/VARKA-770.md` 3.4,
 moved to milestone 10 on 14 December (`m10/SCOPE.md` item 142), and came back on 16 December 2026
@@ -8,26 +8,27 @@ in milestone 8. Its trigger is met. This is its task plan; the row's own text is
 ## 1. Where this came from
 
 `VarkaEmitBudget` measures each emitted method against 8,000 bytes (`HugeMethodLimit`, past which
-HotSpot never compiles a method, `m6/VARKA-87.md` 2.3). A group over it is split by outputs, and
-once every group is one output a method still over the limit declines (`VarkaLoopEmitter`,
-"output [n] cannot be regrouped smaller"). Nothing splits the body of one output.
+HotSpot never compiles a method, `m6/VARKA-87.md` 2.3) and an output's tree against a depth cap
+(`chainDepthCap`: 64 for a tree that holds a port, 16 for a double tree). A group over the bytes is
+split by outputs, and once every group is one output a method still over declines
+("output [n] cannot be regrouped smaller"); a tree over the cap is refused before any byte is
+counted. Nothing splits one output.
 
 `VARKA-770.md` 3.4 found the limit reachable with the composite `sinh(x) + cosh(x) + tanh(x)` (9,016
-bytes) and filed this row to start when a real query hit it. On 16 December 2026 one did: the
-haversine kernel of row 770b with the Intel `sin` and `cos` ports (row 774, parts 774a2 and 774c) and
-the `atan2` port is 9,570 bytes in its masked loop (`VARKA-774.md` 9). The compiler therefore keeps
-the `atan2` call, and 774c's all-port arms are left out. The haversine post (row 782) times that
-kernel, so the row is built now.
+bytes). On 16 December 2026 a real query hit it: the haversine kernel of row 770b with the Intel
+`sin` and `cos` ports (row 774) and the `atan2` port is 79 levels high and 9,570 bytes in its masked
+loop (`VARKA-774.md` 9, 774c). The compiler therefore keeps the `atan2` call, and 774c's all-port
+arms are left out. The haversine post (row 782) times that kernel.
 
 ## 2. The admission check, done
 
-* `fitsBudgets` checks structure (depth, columns, fused nodes) and never bytes, so it did not drop
-  the port. The emission declines (`VarkaEmitDeclined`, read by `VarkaSizeAdmission.admit`), and the
-  benchmark's `arm` built the class the compiler kept.
-* A kernel has four bodies per group (dense and masked, loop and epilogue). The size loop already
-  measures all four and reads the largest.
-* The chain must keep four things: bits, no allocation, no vector across a call, and the bytes of
-  every kernel that fits today.
+* `fitsBudgets` checks structure (depth, columns, fused nodes) and never bytes. The all-port tree
+  was refused there on its depth, 79 over 64, before the byte budget was reached: 774c measured
+  9,570 bytes with the cap lifted. Both limits bind, so both are cut (3.3).
+* A kernel has four bodies per group (dense and masked, loop and epilogue); the size loop measures
+  all four and reads the largest.
+* The existing decline tests use integer shapes with guards (`make_date`, `add_months`), which the
+  chain leaves declined (3.2); the option `chainOutputs` pins the old form for the rest.
 
 ## 3. The design
 
@@ -35,123 +36,102 @@ kernel, so the row is built now.
 
 A group is a loop method and an epilogue over the whole batch; the driver calls the groups in order,
 all loops and then all epilogues, as it does for VARKA-198's materialized calendar prefix. A chain
-is a group per piece of one output, the earlier pieces writing the values that cross a cut into
-the kernel's scratch (the address `run` already takes; `VarkaFusedKernel.scratchBytesPerRow()`
-says how much), the next piece reading them. No vector is an argument of any call: a value crosses
-as a plane of the batch's length, stored with `intoMemorySegment` and loaded with
-`fromMemorySegment`, the forms the strip (VARKA-784) and the prefix already use. The variant the
-row names, vectors as arguments of a non-inlined method, is not built: a `Vector` crossing a call C2
-does not inline boxes, which is the failure the row counts.
+is a group per piece of one output, each piece writing the values that cross a cut to the kernel's
+scratch (the address `run` takes; `scratchBytesPerRow()` says how much), the next piece reading
+them. No vector is an argument of any call: a value crosses as a plane of the batch's length, stored
+with `intoMemorySegment` and loaded with `fromMemorySegment`, as the strip (VARKA-784) and the
+prefix do. The variant the row names, vectors as arguments of a method C2 does not inline, is not
+built: a `Vector` crossing such a call boxes, which the row counts as failure.
 
 A piece is made at the IR, so the grouping, the budgets, the drivers and the cost model see
-ordinary outputs and ordinary columns:
+ordinary outputs and columns:
 
-* Cutting at node `X` of output `o` appends a **hidden output** (the root `X`, written to its
-  planes of the scratch: its values at the driving lane's stride and its validity bits, no
-  destination) and rewrites `o`'s tree with each use of `X` replaced by a **hidden column** (a
-  `ColumnRef` of an ordinal past the kernel's real inputs, read from those planes, its validity
-  bits read as a column with nulls). Hidden outputs are the last outputs and hidden columns the
-  last columns, so every array the caller passes keeps its meaning.
-* The hidden outputs' groups are placed before the groups of the real outputs, and in dependency
-  order among themselves, so a piece's loop and its epilogue find the rows their producer stored
-  (all loops, then all epilogues, in group order).
-* Only the masked body writes and reads the validity plane; the producer's loop method zeroes it
-  before the first lane group ORs into it, as the driver does for a real output. A dense batch is
-  valid on every row, and no dense body reads a word.
+* Cutting at node `X` of output `o` appends a **hidden output** (the root `X`, writing its values
+  and its validity bits to two planes of the scratch at the drive lane's stride, no destination)
+  and rewrites `o`'s tree with each `X` replaced by a **hidden column** (a `ColumnRef` past the
+  kernel's real inputs, read from those planes as a column with nulls). Hidden outputs are the last
+  outputs and hidden columns the last columns, so every array the caller passes keeps its meaning.
+* The hidden outputs' groups come before the real outputs' and in dependency order, so a piece's
+  loop and epilogue find the rows their producer stored.
+* Only the masked body writes and reads the validity plane; the producer's loop zeroes it before
+  its first lane group ORs into it, as the driver does a real output's. A dense batch is valid on
+  every row, and no dense body reads a word.
 
 ### 3.2 Where to cut, and when
 
-Only where the output is stuck: a single-output group still over the byte budget, where it declined
-today, or an output over its depth cap (3.3). Every kernel that fits keeps its bytes, and the
-option `chainOutputs` (default on) turns the chain off, so the tests that show the decline pin it
-off and the matrix runs both values.
+Only where the output is stuck, or over its depth cap: where it declined or was refused. Every
+kernel that fits keeps its bytes. The option `chainOutputs` (default on) turns it off.
 
-A cut node `X` is a value node with operands at the 64-bit stride the scratch planes take, whose
-lane count is the drive lane's (so a `DOUBLE` value in a kernel driven at the long lane qualifies,
-an `INT` one does not). The chain is taken only where no node of the output's tree is guarded
-(`Analysis.refusals`): a guard under an `IfElse` arm condemns by the lanes the arm selects, which
-the piece that holds it alone cannot know. The cut chosen is the one that minimizes the larger of
-the two pieces: by weight (`VarkaEmitBudget.weightOf`) for the byte budget, by height for the depth
-cap, the producer being the subtree of `X` and the consumer the rest with `X` a leaf. A piece still
-over is cut again by the same rule (a hidden output is an output). Each cut shrinks both pieces,
-so the chain ends; at most 8 links.
+A cut node is a value node with operands whose lane takes one 64-bit plane and has the drive lane's
+count (a `DOUBLE` value in a long-driven kernel qualifies, an `INT` one does not). No node of the
+tree may be guarded (`Analysis.refusals`): a guard under an `IfElse` arm condemns by the lanes the
+arm selects, which the piece that holds it alone cannot know. The cut is the one that minimizes
+the larger piece, the producer being the subtree of `X` and the consumer the rest with `X` a leaf,
+by weight (`VarkaEmitBudget.weightOf`) for bytes, by height for depth; a piece still over is cut
+again (a hidden output is an output). Each cut shrinks both pieces, so the chain ends; 8 links at
+most.
 
 ### 3.3 The depth cap
 
-`VarkaEmitBudget.chainDepthCap` (64 for a tree that holds a port, 16 for a double tree) bounds one
-method's depth "by policy", and the compiler's `fitsBudgets` asks it before the emitter does. The
-haversine kernel with all five ports is 79 levels high, over 64, so the compile kept the `atan2`
-call for that reason before the byte budget was reached (774c measured the 9,570 bytes with the
-cap lifted). The cap is a property of a method, so it holds per piece: an output over it is cut by
-height (`chainToDepth`), each piece keeping the cap of the output it was cut from, and
-`fitsBudgets` answers yes for such an output exactly where that cut exists, by asking the
-emission's own cut. A piece without a port would otherwise take the lane's 16.
+The cap is a policy on one method's depth, so it holds per piece. An output over it is cut by
+height at the start of the emission (`chainToDepth`), each piece keeping the cap of its output (a
+piece without a port would take the lane's 16), and `fitsBudgets` answers yes for such an output
+exactly where that cut exists, by asking the emission's own cut. Without the option the refusal is
+what it was.
 
 ### 3.4 What is deliberately unchanged
 
-* A kernel whose groups all fit: no hidden output, no scratch, the same bytes and shape hash.
-* The drivers, the stages, the all-null shortcut (a hidden column is never dead, so it counts
-  for no output: the shortcut reads real columns), the status OR and the group naming.
-* The cost model: a chain emission groups without the prediction and the exact grouping, which
-  index outputs in order.
+A kernel whose groups fit (no hidden output, no scratch, the same bytes and shape hash); the
+drivers, the stages and the status OR; the all-null shortcut, which reads real columns alone (a
+hidden column is never dead); the cost model, which a chain emission leaves off (its predictions
+index the outputs in order).
 
 ### 3.5 Costs
 
-Register pressure falls (each piece keeps fewer live vectors); the price is one store and one load
-of the crossing vector per lane group and plane, 8 bytes a row each, in L1 for a 4,096-row batch
-(32 KiB a plane). The inlining limits are per method, so each piece starts with the JIT's budget
-whole, which is the point of the split.
+Register pressure falls, since each piece keeps fewer vectors live; the price is a store and a load
+of each crossing vector per lane group, 8 bytes a row a plane, in L1 for a 4,096-row batch (32 KiB a
+plane), and a validity word write and read in the masked body. Inlining limits are per method, so
+each piece starts with the JIT's budget whole, which is the point.
 
 ## 4. Files
 
-| file | what |
-|---|---|
-| `E/VarkaOutputChain.java` | the cut: candidates, the choice, the rewrite |
-| `E/VarkaLoopEmitter.java` | the size loop asks the chain before it declines; group order |
-| `E/Analysis.java`, `Slots.java`, `VarkaBodyEmitter.java` | the hidden columns' segment and word, the hidden outputs' segment, the scratch planes |
-| `E/VarkaEmitOptions.java`, `VarkaEmitOption.java` | `chainOutputs` |
-| `T/java/.../VarkaOutputChainSuite.java` | the suite of 5 |
-| `sql/catalyst/src/test/java/org/apache/spark/sql/VarkaHaversineBenchmark.java` | the all-port arms |
+`VarkaOutputChain.java` (the cut), `VarkaLoopEmitter.java` (the size loop and the depth cut),
+`Analysis.java`, `Slots.java`, `VarkaBodyEmitter.java` (the planes, the hidden columns and outputs),
+`VarkaEmitOptions.java`, `VarkaEmitOption.java` (`chainOutputs`), `VarkaOutputChainSuite.java`,
+`VarkaHaversineBenchmark.java` (the arms).
 
-`E` is `sql/catalyst/src/main/java/org/apache/spark/sql/catalyst/expressions/codegen/varka/`.
+## 5. Tests
 
-## 5. Tests, and what each is for
-
-`VarkaOutputChainSuite`: synthetic bodies over a small `methodByteBudget` at 2, 4 and 8 lanes (each
-cut chain emitted under budget and equal to the single-method form under a raised budget, bit for
-bit), with null rows and chunk boundaries (lengths one less, equal to and one more than a lane
-multiple, a batch of one lane group) on the masked and the dense loop and on the epilogue; the
-decline kept where no cut exists and under `chainOutputs=false`; zero bytes allocated in a warmed
-batch. The emitted-bytes and budget suites and the coverage composition fuzz run under small
-`methodByteBudget` configurations (the existing ones, with the chain on).
+`VarkaOutputChainSuite`: a synthetic body of `sqrt(v * v + c * c)` levels over a small
+`methodByteBudget` at 2, 4 and 8 lanes, each piece under it and every answer the single method's
+and the scalar reference's, bit for bit and with validity, on the dense and masked loops and the
+epilogue, at lengths around every lane count, with nulls in either column or all rows; a body of
+three budgets in more than two pieces beside a real output; the decline kept under
+`chainOutputs=false` and for a guarded tree; an output over its depth cap cut by height; and no
+allocation in a warmed batch. The emitted-bytes and budget suites and the option suites run with
+the option; the coverage and fuzz suites draw it.
 
 ## 6. The measurement
 
 ### 6.1 Predictions, registered before the run
 
-1. The haversine all-port kernel (four `sin` and `cos`, one `atan2`) emits as two pieces, each
-   loop and epilogue under 8,000 bytes, with one plane of scratch (8 bytes a row).
-2. Bit-identical to Spark on every class of `VarkaHaversineBenchmark`, 0 bytes a warmed batch at the
-   defaults and under `isa=avx2`.
-3. The all-port arm runs in 24 to 40 ns a row at 256 bits on the EPYC 7763 (row 774's prediction),
-   the plane's store and load costing under 1 ns. Unscored until the committed run exists.
+1. The haversine all-port kernel emits as two or three pieces, every method under 8,000 bytes.
+2. It is bit-identical to Spark on every class of `VarkaHaversineBenchmark` and allocates 0 bytes a
+   warmed batch at the defaults and under `isa=avx2`.
+3. The all-port arm runs in 24 to 40 ns a row at 256 bits on the EPYC 7763 (row 774's prediction);
+   the planes cost under 1 ns. Unscored until a committed run exists.
 
 ## 7. Risks
 
-1. The word plumbing misses a reader of a hidden column's word, which the liveness check
-   (`assertWordsLive`) would show as a build failure, not a wrong answer.
-2. The validity plane is zeroed by the producer's loop method, whose masked body is the only
-   writer; a kernel whose producer's loop were skipped (the all-null shortcut) never reaches its
-   consumers either.
-3. A cut inside a piece that C2 inlines worse than the whole: measured by the arms, not assumed.
-4. The scratch planes of a chain and of the strip or the prefix share one layout; the order is
-   prefixes, strip planes, chain planes.
+1. A hidden column's word read where the liveness pass missed a reader: a build failure
+   (`assertWordsLive`), not a wrong answer.
+2. A piece C2 compiles worse than the whole: the arms measure it.
+3. The scratch holds, in order, the prefixes', the strip's and the chain's planes.
 
 ## 8. Sequencing
 
-Part 776a: the plan, the option, the cut, the depth cap, the emitter changes and
-`VarkaOutputChainSuite`. Part 776b: the haversine arms re-enabled and dry-run, the plan's outcome. The size is under 1,000
-counted lines against `varka-774c`; where it is not, 776b is its own pull request.
+Part 776a: the plan, the option, the byte cut and its suite. Part 776b, stacked on it: the depth cut,
+the haversine arms and the outcome. Neither is over 1,000 counted lines.
 
 ## 9. Outcome
 

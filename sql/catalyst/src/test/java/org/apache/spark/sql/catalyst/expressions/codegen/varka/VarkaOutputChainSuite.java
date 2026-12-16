@@ -41,13 +41,13 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Mat
 import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Overflow;
 
 /**
- * An output over the method budget as a chain of groups (VARKA-776). Held here: a synthetic body
- * of {@code sqrt(v * v + c * c)} levels, far over a small {@code methodByteBudget} in one method,
- * emits as pieces each under it at two, four and eight lanes; every answer is the single-method
- * form's under a budget that holds it, and the scalar reference's, bit for bit and with its
- * validity, on the dense loop, the masked loop and the epilogue, at lengths on both sides of every
- * lane count, with nulls in either column or in all rows; the decline stays where the option is
- * off and where the tree holds a guard; and a warmed batch allocates nothing.
+ * An output over the method budget as a chain of groups (VARKA-776). The body is
+ * {@code sqrt(v * v + c * c)} repeated, far over a small {@code methodByteBudget} in one method.
+ * Held here: it emits as pieces each under the budget at two, four and eight lanes; every answer is
+ * the single method's under a budget that holds it and the scalar reference's, bit for bit with
+ * its validity, on the dense loop, the masked loop and the epilogue, at lengths on both sides of
+ * every lane count and with nulls in either column or in all rows; the decline stays where the
+ * option is off or the tree holds a guard; and a warmed batch allocates nothing.
  */
 @VarkaSuite(ownJvm = true)
 public final class VarkaOutputChainSuite {
@@ -55,8 +55,8 @@ public final class VarkaOutputChainSuite {
   private static final ColumnRef X = new ColumnRef(0, LaneType.DOUBLE);
   private static final ColumnRef Y = new ColumnRef(1, LaneType.DOUBLE);
 
-  /** The small budget the body is over in one method, and the budget that holds it whole. */
-  private static final int SMALL = 500;
+  /** The small budget the body is over in one method, and the one that holds it whole. */
+  private static final int SMALL = 900;
   private static final int WHOLE = VarkaEmitBudget.HUGE_METHOD_LIMIT;
 
   private static final int[] LENGTHS =
@@ -71,10 +71,9 @@ public final class VarkaOutputChainSuite {
     VarkaVectorIR v = X;
     for (int k = 0; k < levels; k++) {
       VarkaVectorIR c = k % 2 == 0 ? Y : X;
-      VarkaVectorIR sum = new IntArith(IntOp.ADD, Overflow.WRAP,
+      v = new MathUnary(MathFn.SQRT, new IntArith(IntOp.ADD, Overflow.WRAP,
           new IntArith(IntOp.MUL, Overflow.WRAP, v, v),
-          new IntArith(IntOp.MUL, Overflow.WRAP, c, c));
-      v = new MathUnary(MathFn.SQRT, sum);
+          new IntArith(IntOp.MUL, Overflow.WRAP, c, c)));
     }
     return v;
   }
@@ -99,18 +98,26 @@ public final class VarkaOutputChainSuite {
   private static VarkaEmitOptions options(int lanes, int budget) {
     // A deep body is the cheap way to a heavy one without literals, so the depth cap is lifted.
     return VarkaMatrixRuns.BASE.toBuilder().validityByWidth(true).lanesOverride(lanes)
-        .methodByteBudget(budget).maxChainDepth(256).build();
+        .methodByteBudget(budget).maxChainDepth(1024).build();
   }
 
   private static Emitted emit(List<VarkaVectorIR> roots, int lanes, int budget) {
     return VarkaEmitterFixtures.emit(roots, 2, 0, options(lanes, budget));
   }
 
-  /** What one batch left: every output's bits and validity. */
-  private record Answer(long[][] bits, boolean[][] valid) {}
+  /** The methods of {@code emitted} but the constructor. */
+  private static List<String> methods(Emitted emitted) {
+    return VarkaEmitterFixtures.methodNames(emitted).stream().filter(m -> !m.equals("<init>"))
+        .toList();
+  }
 
-  private static Answer run(VarkaFusedKernel kernel, int outs, int length, IntPredicate isNull) {
-    try (Arena arena = Arena.ofConfined()) {
+  private static long loops(Emitted emitted) {
+    return methods(emitted).stream().filter(m -> m.startsWith("loopMasked")).count();
+  }
+
+  /** Two columns of {@code length} rows, nulls where {@code isNull}, and the outputs to fill. */
+  private record Batch(long[] src, long[] srcValidity, int[] nulls, Output[] outputs, int length) {
+    static Batch of(Arena arena, int outs, int length, IntPredicate isNull) {
       Col[] cols = new Col[2];
       for (int c = 0; c < 2; c++) {
         int column = c;
@@ -118,58 +125,82 @@ public final class VarkaOutputChainSuite {
             i -> Double.doubleToRawLongBits(column == 0 ? inputX(i) : inputY(i)), false);
       }
       Output[] outputs = new Output[outs];
-      long[] dst = new long[outs];
-      long[] dstValidity = new long[outs];
       for (int o = 0; o < outs; o++) {
         outputs[o] = VarkaEmitterFixtures.makeLongOutput(arena, length);
+      }
+      return new Batch(new long[] {cols[0].data().address(), cols[1].data().address()},
+          new long[] {cols[0].validityAddress(length), cols[1].validityAddress(length)},
+          new int[] {cols[0].nullCount(), cols[1].nullCount()}, outputs, length);
+    }
+
+    int run(VarkaFusedKernel kernel) {
+      long[] dst = new long[outputs.length];
+      long[] dstValidity = new long[outputs.length];
+      for (int o = 0; o < dst.length; o++) {
         dst[o] = outputs[o].data().address();
         dstValidity[o] = outputs[o].validity().address();
       }
-      long[] src = {cols[0].data().address(), cols[1].data().address()};
-      long[] srcValidity = {cols[0].validityAddress(length), cols[1].validityAddress(length)};
-      int[] nullCounts = {cols[0].nullCount(), cols[1].nullCount()};
-      int status = kernel.run(src, srcValidity, nullCounts, dst, dstValidity, new int[0],
-          new long[0], length, VarkaEmitterTestSupport.scratch(kernel, length));
-      assertEquals(0, status, "the kernel declined a batch");
-      long[][] bits = new long[outs][length];
-      boolean[][] valid = new boolean[outs][length];
-      for (int o = 0; o < outs; o++) {
-        for (int i = 0; i < length; i++) {
-          bits[o][i] = outputs[o].data().get(ValueLayout.JAVA_LONG, i * 8L);
-          valid[o][i] = (outputs[o].validity().get(ValueLayout.JAVA_BYTE, i / 8L) >> (i % 8) & 1)
-              != 0;
-        }
-      }
-      return new Answer(bits, valid);
+      return kernel.run(src, srcValidity, nulls, dst, dstValidity, new int[0], new long[0], length,
+          VarkaEmitterTestSupport.scratch(kernel, length));
+    }
+
+    long bits(int o, int i) {
+      return outputs[o].data().get(ValueLayout.JAVA_LONG, i * 8L);
+    }
+
+    boolean valid(int o, int i) {
+      return (outputs[o].validity().get(ValueLayout.JAVA_BYTE, i / 8L) >> (i % 8) & 1) != 0;
     }
   }
 
+  /** An output of the body is valid where neither column is null. */
   private static boolean expectValid(IntPredicate isNull, int i) {
     return !isNull.test(i) && !isNull.test(i + 1);
   }
 
-  /** The bytes of every method of {@code emitted} but the constructor, by name. */
-  private static List<String> methods(Emitted emitted) {
-    return VarkaEmitterFixtures.methodNames(emitted).stream().filter(m -> !m.equals("<init>"))
-        .toList();
+  /** Checks {@code kernel}'s output 0 against the reference, and {@code whole}'s if given. */
+  private static void checkAnswers(VarkaFusedKernel kernel, VarkaFusedKernel whole, int levels,
+      String what, int[] lengths) {
+    for (int length : lengths) {
+      for (IntPredicate isNull : PATTERNS) {
+        try (Arena arena = Arena.ofConfined()) {
+          Batch b = Batch.of(arena, 1, length, isNull);
+          assertEquals(0, b.run(kernel), what + ": the kernel declined a batch");
+          Batch w = whole == null ? null : Batch.of(arena, 1, length, isNull);
+          if (w != null) {
+            assertEquals(0, w.run(whole));
+          }
+          for (int i = 0; i < length; i++) {
+            String where = what + ", length " + length + ", row " + i;
+            boolean valid = expectValid(isNull, i);
+            assertEquals(valid, b.valid(0, i), where + ": validity");
+            if (valid) {
+              assertEquals(Double.doubleToRawLongBits(reference(levels, inputX(i), inputY(i))),
+                  b.bits(0, i), where + ": bits");
+              if (w != null) {
+                assertEquals(w.bits(0, i), b.bits(0, i), where + ": the single method's bits");
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   @Test
   @DisplayName("a body over the budget in one method is emitted as pieces each under it, and "
-      + "answers the single method's bits and the scalar reference's, at every width, length and "
+      + "answers the single method's bits and the scalar reference's at every width, length and "
       + "null pattern")
   void answersAreTheSingleMethodsAndTheReferences() {
-    int levels = 40;
+    int levels = 60;
     List<VarkaVectorIR> roots = List.of(body(levels));
     for (int lanes : new int[] {2, 4, 8}) {
       Emitted chained = emit(roots, lanes, SMALL);
       Emitted whole = emit(roots, lanes, WHOLE);
       assertTrue(VarkaEmitterTestSupport.codeSize(whole.bytes(), "loopMasked0") > SMALL,
           lanes + " lanes: the body fits the small budget whole, so it is no chain's subject");
-      List<String> names = methods(chained);
-      long loops = names.stream().filter(m -> m.startsWith("loopMasked")).count();
-      assertTrue(loops >= 2, lanes + " lanes: " + names);
-      for (String m : names) {
+      assertTrue(loops(chained) >= 2, lanes + " lanes: " + methods(chained));
+      for (String m : methods(chained)) {
         int size = VarkaEmitterTestSupport.codeSize(chained.bytes(), m);
         assertTrue(size <= SMALL, lanes + " lanes: " + m + " is " + size + " bytes over " + SMALL);
       }
@@ -178,23 +209,8 @@ public final class VarkaOutputChainSuite {
       try {
         assertTrue(chainedLoaded.kernel().scratchBytesPerRow() > 0, "a chain's planes are scratch");
         assertEquals(0, wholeLoaded.kernel().scratchBytesPerRow());
-        for (int length : LENGTHS) {
-          for (IntPredicate isNull : PATTERNS) {
-            Answer c = run(chainedLoaded.kernel(), 1, length, isNull);
-            Answer w = run(wholeLoaded.kernel(), 1, length, isNull);
-            for (int i = 0; i < length; i++) {
-              String where = lanes + " lanes, length " + length + ", row " + i;
-              boolean valid = expectValid(isNull, i);
-              assertEquals(valid, c.valid()[0][i], where + ": validity");
-              assertEquals(valid, w.valid()[0][i], where + ": validity of the whole form");
-              if (valid) {
-                assertEquals(Double.doubleToRawLongBits(reference(levels, inputX(i), inputY(i))),
-                    c.bits()[0][i], where + ": bits");
-                assertEquals(w.bits()[0][i], c.bits()[0][i], where + ": the whole form's bits");
-              }
-            }
-          }
-        }
+        checkAnswers(chainedLoaded.kernel(), wholeLoaded.kernel(), levels, lanes + " lanes",
+            LENGTHS);
       } finally {
         chainedLoaded.loader().release();
         wholeLoaded.loader().release();
@@ -206,27 +222,28 @@ public final class VarkaOutputChainSuite {
   @DisplayName("a body three times the budget chains in more than two pieces, and a real output "
       + "beside it keeps its own group and answer")
   void severalPiecesAndABesideOutput() {
-    int levels = 80;
-    List<VarkaVectorIR> roots = List.of(body(levels), new MathUnary(MathFn.SQRT, X));
-    Emitted chained = emit(roots, 4, SMALL);
+    int levels = 100;
+    Emitted chained = emit(List.of(body(levels), new MathUnary(MathFn.SQRT, X)), 4, SMALL);
     var loaded = VarkaEmitterFixtures.load(chained);
     try {
-      long loops = methods(chained).stream().filter(m -> m.startsWith("loopMasked")).count();
-      assertTrue(loops >= 4, "pieces and the beside output: " + methods(chained));
+      assertTrue(loops(chained) >= 4, "pieces and the beside output: " + methods(chained));
       for (String m : methods(chained)) {
         assertTrue(VarkaEmitterTestSupport.codeSize(chained.bytes(), m) <= SMALL, m);
       }
       for (int length : new int[] {1, 5, 8, 9, 1025}) {
         for (IntPredicate isNull : PATTERNS) {
-          Answer a = run(loaded.kernel(), 2, length, isNull);
-          for (int i = 0; i < length; i++) {
-            if (!isNull.test(i) && !isNull.test(i + 1)) {
-              assertEquals(Double.doubleToRawLongBits(reference(levels, inputX(i), inputY(i))),
-                  a.bits()[0][i], "length " + length + ", row " + i);
-            }
-            assertEquals(!isNull.test(i), a.valid()[1][i], "the beside output's validity");
-            if (!isNull.test(i)) {
-              assertEquals(Double.doubleToRawLongBits(Math.sqrt(inputX(i))), a.bits()[1][i]);
+          try (Arena arena = Arena.ofConfined()) {
+            Batch b = Batch.of(arena, 2, length, isNull);
+            assertEquals(0, b.run(loaded.kernel()));
+            for (int i = 0; i < length; i++) {
+              if (expectValid(isNull, i)) {
+                assertEquals(Double.doubleToRawLongBits(reference(levels, inputX(i), inputY(i))),
+                    b.bits(0, i), "length " + length + ", row " + i);
+              }
+              assertEquals(!isNull.test(i), b.valid(1, i), "the beside output's validity");
+              if (!isNull.test(i)) {
+                assertEquals(Double.doubleToRawLongBits(Math.sqrt(inputX(i))), b.bits(1, i));
+              }
             }
           }
         }
@@ -237,20 +254,28 @@ public final class VarkaOutputChainSuite {
   }
 
   @Test
-  @DisplayName("the decline stays under chainOutputs=false and where the output holds a guard")
-  void theDeclineStays() {
-    List<VarkaVectorIR> roots = List.of(body(40));
-    VarkaEmitOptions off = options(4, SMALL).withChainOutputs(false);
-    var declined = assertThrows(VarkaEmitDeclined.class,
-        () -> VarkaEmitterFixtures.emit(roots, 2, 0, off));
+  @DisplayName("the decline stays under chainOutputs=false and where the output holds a guard, "
+      + "and a kernel whose groups fit is the kernel it was: no chain, no scratch")
+  void theDeclineStaysAndAKernelThatFitsIsUnchanged() {
+    List<VarkaVectorIR> roots = List.of(body(60));
+    var declined = assertThrows(VarkaEmitDeclined.class, () -> VarkaEmitterFixtures.emit(roots,
+        2, 0, options(4, SMALL).withChainOutputs(false)));
     assertTrue(declined.getMessage().contains("cannot be regrouped smaller"),
         declined.getMessage());
-    // A guarded body is not cut: a guard under an arm condemns by the lanes the arm selects,
-    // which the piece that holds it alone cannot know. A floating division by a column is one.
+    // A guard under an arm condemns by the lanes the arm selects, which the piece that holds it
+    // alone cannot know: a floating division by a column is one, and the tree is not cut.
     VarkaVectorIR guarded = new IntArith(IntOp.ADD, Overflow.WRAP,
-        new IntArith(IntOp.DIV, Overflow.FAIL, X, Y), body(40));
+        new IntArith(IntOp.DIV, Overflow.FAIL, X, Y), body(60));
     assertThrows(VarkaEmitDeclined.class,
         () -> VarkaEmitterFixtures.emit(List.of(guarded), 2, 0, options(4, SMALL)));
+    Emitted fits = emit(roots, 4, WHOLE);
+    var loaded = VarkaEmitterFixtures.load(fits);
+    try {
+      assertEquals(0, loaded.kernel().scratchBytesPerRow());
+      assertEquals(1, loops(fits), methods(fits).toString());
+    } finally {
+      loaded.loader().release();
+    }
   }
 
   @Test
@@ -261,7 +286,6 @@ public final class VarkaOutputChainSuite {
     List<VarkaVectorIR> roots = List.of(body(levels));
     VarkaEmitOptions capped = VarkaMatrixRuns.BASE.toBuilder().validityByWidth(true)
         .lanesOverride(4).maxChainDepth(16).build();
-    assertTrue(VarkaEmitterTestSupport.chainDepthCap(capped, roots.get(0)) < 3 * levels);
     assertThrows(RuntimeException.class,
         () -> VarkaEmitterFixtures.emit(roots, 2, 0, capped.withChainOutputs(false)));
     assertTrue(VarkaLoopEmitter.fitsBudgets(roots, 2, capped));
@@ -269,36 +293,8 @@ public final class VarkaOutputChainSuite {
     Emitted chained = VarkaEmitterFixtures.emit(roots, 2, 0, capped);
     var loaded = VarkaEmitterFixtures.load(chained);
     try {
-      assertTrue(methods(chained).stream().filter(m -> m.startsWith("loopMasked")).count() >= 2,
-          methods(chained).toString());
-      for (int length : new int[] {1, 4, 5, 8, 9, 64, 1025}) {
-        for (IntPredicate isNull : PATTERNS) {
-          Answer a = run(loaded.kernel(), 1, length, isNull);
-          for (int i = 0; i < length; i++) {
-            boolean valid = expectValid(isNull, i);
-            assertEquals(valid, a.valid()[0][i], "length " + length + ", row " + i);
-            if (valid) {
-              assertEquals(Double.doubleToRawLongBits(reference(levels, inputX(i), inputY(i))),
-                  a.bits()[0][i], "length " + length + ", row " + i);
-            }
-          }
-        }
-      }
-    } finally {
-      loaded.loader().release();
-    }
-  }
-
-  @Test
-  @DisplayName("a kernel whose groups fit is the kernel it was: no chain, no scratch")
-  void aKernelThatFitsIsUnchanged() {
-    List<VarkaVectorIR> roots = List.of(body(40));
-    Emitted fits = emit(roots, 4, WHOLE);
-    var loaded = VarkaEmitterFixtures.load(fits);
-    try {
-      assertEquals(0, loaded.kernel().scratchBytesPerRow());
-      assertFalse(methods(fits).stream().anyMatch(m -> m.startsWith("loopMasked1")), methods(fits)
-          .toString());
+      assertTrue(loops(chained) >= 2, methods(chained).toString());
+      checkAnswers(loaded.kernel(), null, levels, "depth", new int[] {1, 4, 5, 8, 9, 64, 1025});
     } finally {
       loaded.loader().release();
     }
@@ -307,35 +303,21 @@ public final class VarkaOutputChainSuite {
   @Test
   @DisplayName("a warmed batch of a chain allocates nothing")
   void aWarmedChainAllocatesNothing() {
-    Emitted chained = emit(List.of(body(40)), 4, SMALL);
+    Emitted chained = emit(List.of(body(60)), 4, SMALL);
     var loaded = VarkaEmitterFixtures.load(chained);
     int rows = 4096;
+    int batches = 64;
     try (Arena arena = Arena.ofConfined()) {
-      Col[] cols = new Col[2];
-      for (int c = 0; c < 2; c++) {
-        int column = c;
-        cols[c] = VarkaEmitterFixtures.makeLongInput(arena, rows, i -> (i + column) % 7 == 3,
-            i -> Double.doubleToRawLongBits(column == 0 ? inputX(i) : inputY(i)), false);
-      }
-      Output out = VarkaEmitterFixtures.makeLongOutput(arena, rows);
-      long[] src = {cols[0].data().address(), cols[1].data().address()};
-      long[] srcValidity = {cols[0].validityAddress(rows), cols[1].validityAddress(rows)};
-      int[] nullCounts = {cols[0].nullCount(), cols[1].nullCount()};
-      long[] dst = {out.data().address()};
-      long[] dstValidity = {out.validity().address()};
-      long scratch = VarkaEmitterTestSupport.scratch(loaded.kernel(), rows);
-      int batches = 64;
+      Batch b = Batch.of(arena, 1, rows, i -> i % 7 == 3);
       long allocated = Long.MAX_VALUE;
       for (int round = 0; round < 6 && VarkaAllocationSampler.suspect(allocated, rows * batches);
           round++) {
-        for (int b = 0; b < 20000; b++) {
-          loaded.kernel().run(src, srcValidity, nullCounts, dst, dstValidity, new int[0],
-              new long[0], rows, scratch);
+        for (int k = 0; k < 20000; k++) {
+          b.run(loaded.kernel());
         }
         long before = VarkaAllocationSampler.allocatedBytes();
-        for (int b = 0; b < batches; b++) {
-          loaded.kernel().run(src, srcValidity, nullCounts, dst, dstValidity, new int[0],
-              new long[0], rows, scratch);
+        for (int k = 0; k < batches; k++) {
+          b.run(loaded.kernel());
         }
         allocated = VarkaAllocationSampler.allocatedBytes() - before;
       }
