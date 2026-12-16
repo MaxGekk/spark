@@ -293,10 +293,24 @@ public final class VarkaLoopEmitter {
    */
   private static Analysis analyze(List<VarkaVectorIR> outputs, int numInputs, int numLiterals,
       VarkaEmitOptions options, Set<VarkaVectorIR> sharedWords) {
+    return analyze(outputs, numInputs, numLiterals, options, sharedWords,
+        VarkaOutputChain.Chain.NONE, false);
+  }
+
+  /**
+   * As above, for the outputs of a chain (VARKA-776), hidden past {@code chain}'s real ones, and
+   * with {@code deferDepth} an output over its depth cap is noted in {@link Analysis#overDepth}
+   * and not refused, for {@link #chainToDepth} to cut.
+   */
+  private static Analysis analyze(List<VarkaVectorIR> outputs, int numInputs, int numLiterals,
+      VarkaEmitOptions options, Set<VarkaVectorIR> sharedWords, VarkaOutputChain.Chain chain,
+      boolean deferDepth) {
     Analysis analysis = new Analysis(numInputs, numLiterals, options, planOf(outputs, options));
     analysis.sharedWords = sharedWords;
-    for (VarkaVectorIR root : outputs) {
-      analysis.analyzeRoot(root);
+    analysis.chain = chain;
+    analysis.deferDepth = deferDepth;
+    for (int o = 0; o < outputs.size(); o++) {
+      analysis.analyzeRoot(outputs.get(o), o);
     }
     analysis.requireOneStride();
     analysis.collectArmContexts(outputs);
@@ -430,7 +444,7 @@ public final class VarkaLoopEmitter {
     // and before the analysis, so a node the arm rewrites is never given a shared slot.
     outputs = VarkaDecimalIntArm.apply(outputs, options);
     Analysis analysis = analyze(outputs, numInputs, numLiterals, options,
-        lowered.sharedWords());
+        lowered.sharedWords(), VarkaOutputChain.Chain.NONE, options.chainOutputs());
 
     // Method layout, all sharing the seven-parameter shape so slots line up everywhere: `run`
     // dispatches per batch to a dense or masked *driver*; the driver zeroes the output validity,
@@ -500,7 +514,34 @@ public final class VarkaLoopEmitter {
     // The loop's state and its steps are SizeLoop's, and the order of its fallbacks is
     // SizeLoop.fallBack's.
     return new SizeLoop(className, sourceFile, planFragment, outputs, numInputs, numLiterals,
-        analysis, options, trace).run();
+        analysis, lowered.sharedWords(), options, trace).run();
+  }
+
+  /** The outputs cut until none is over its depth cap, and their analysis. */
+  private record Deepened(VarkaOutputChain.Cut cut, Analysis analysis) {}
+
+  /**
+   * Cuts each output over its depth cap into a chain, as {@link VarkaOutputChain#cut} cuts it
+   * (VARKA-776): the cap is a policy on one method's depth, so a piece is held to it where the
+   * whole is not. Null where an output over the cap has no cut, which is the refusal it had.
+   * {@code first} is the analysis of {@code outputs}, whose {@link Analysis#overDepth} says which.
+   */
+  private static Deepened chainToDepth(List<VarkaVectorIR> outputs, int numInputs,
+      Analysis first, int numLiterals, Set<VarkaVectorIR> sharedWords, VarkaEmitOptions options) {
+    VarkaOutputChain.Cut cut = new VarkaOutputChain.Cut(outputs, numInputs,
+        VarkaOutputChain.Chain.NONE);
+    Analysis analysis = first;
+    while (!analysis.overDepth.isEmpty()) {
+      Optional<VarkaOutputChain.Cut> next = VarkaOutputChain.cut(cut.outputs(),
+          analysis.overDepth.get(0), cut.numInputs(), analysis, cut.chain(), true);
+      if (next.isEmpty()) {
+        return null;
+      }
+      cut = next.get();
+      analysis = analyze(cut.outputs(), cut.numInputs(), numLiterals, options, sharedWords,
+          cut.chain(), true);
+    }
+    return new Deepened(cut, analysis);
   }
 
   /**
@@ -514,9 +555,14 @@ public final class VarkaLoopEmitter {
   private static final class SizeLoop {
     private final ClassDesc classDesc;
     private final String source;
-    private final VarkaDebugInfo debugInfo;
-    private final List<VarkaVectorIR> outputs;
-    private final Analysis analysis;
+    private VarkaDebugInfo debugInfo;
+    // The outputs and their analysis change where an output over the budget is cut into a chain
+    // (VARKA-776): the cut outputs, the hidden ones appended, and the analysis of those.
+    private List<VarkaVectorIR> outputs;
+    private Analysis analysis;
+    private int numInputs;
+    private VarkaOutputChain.Chain chain = VarkaOutputChain.Chain.NONE;
+    private final Set<VarkaVectorIR> sharedWords;
     private final int numLiterals;
     private final VarkaEmitOptions options;
     private final VarkaEmitTrace trace;
@@ -566,8 +612,10 @@ public final class VarkaLoopEmitter {
 
     SizeLoop(String className, String sourceFile, String planFragment,
         List<VarkaVectorIR> outputs, int numInputs, int numLiterals, Analysis analysis,
-        VarkaEmitOptions options, VarkaEmitTrace trace) {
+        Set<VarkaVectorIR> sharedWords, VarkaEmitOptions options, VarkaEmitTrace trace) {
       this.classDesc = ClassDesc.of(className);
+      this.numInputs = numInputs;
+      this.sharedWords = sharedWords;
       this.source = sourceFile != null
           ? sourceFile : className.substring(className.lastIndexOf('.') + 1) + ".java";
       // The summary and the line map both render the lowered outputs, the graph the class was
@@ -614,6 +662,15 @@ public final class VarkaLoopEmitter {
       int[] before = trace.counters();
       byte[] bytes;
       try {
+        if (!analysis.overDepth.isEmpty()) {
+          Deepened deepened = chainToDepth(outputs, numInputs, analysis, numLiterals,
+              sharedWords, options);
+          if (deepened == null) {
+            throw VarkaErrors.illegalArgument("chain deeper than MAX_CHAIN_DEPTH="
+                + analysis.overDepthCap + " (the maxChainDepth emit option)");
+          }
+          adopt(deepened.cut(), deepened.analysis());
+        }
         bytes = loop();
       } catch (VarkaEmitDeclined d) {
         // Every decline the loop throws names its kind where it throws; the one it does not is
@@ -653,7 +710,7 @@ public final class VarkaLoopEmitter {
         if (stuck.isEmpty() && resizeStages(build, findings, groups.size())) {
           continue;
         }
-        if (!fallBack(stuck)) {
+        if (!fallBack(stuck) && !chained(stuck)) {
           analysis.reach(stuck.isEmpty()
               ? VarkaEmitMechanism.DECLINE_CLASS : VarkaEmitMechanism.DECLINE_OUTPUT);
           throw new VarkaEmitDeclined(String.join("; ", findings)
@@ -665,14 +722,59 @@ public final class VarkaLoopEmitter {
       }
     }
 
+    /**
+     * Cuts the first of the {@code stuck} outputs a cut serves into a chain, and says whether one
+     * was cut: the outputs are the cut ones with the hidden output appended, the analysis is
+     * theirs, and the grouping starts afresh without the cost model's switches, which index the
+     * outputs in order (VARKA-776).
+     */
+    private boolean chained(List<Integer> stuck) {
+      if (!options.chainOutputs()) {
+        return false;
+      }
+      for (int o : stuck) {
+        Optional<VarkaOutputChain.Cut> cut =
+            VarkaOutputChain.cut(outputs, o, numInputs, analysis, chain, false);
+        if (cut.isEmpty()) {
+          continue;
+        }
+        adopt(cut.get(), analyze(cut.get().outputs(), cut.get().numInputs(), numLiterals,
+            options, sharedWords, cut.get().chain(), false));
+        return true;
+      }
+      return false;
+    }
+
+    /** Takes {@code cut}'s outputs and their analysis as the emission's own. */
+    private void adopt(VarkaOutputChain.Cut cut, Analysis next) {
+      next.reached.addAll(analysis.reached);
+      next.reach(VarkaEmitMechanism.OUTPUT_CHAINED);
+      // The line numbers of the class are the new analysis's; the IR and the plan fragment stay
+      // the caller's, so a replay re-derives the cut.
+      debugInfo = new VarkaDebugInfo(debugInfo.ir(), debugInfo.planFragment(),
+          VarkaBodyEmitter.renderLineMap(next));
+      outputs = cut.outputs();
+      numInputs = cut.numInputs();
+      chain = cut.chain();
+      analysis = next;
+      grouping = options.withPredictGrouping(false).withExactGrouping(false);
+      siteBudget = options.callSiteBudget();
+      startAfresh();
+    }
+
     private List<List<Integer>> group() {
       if (predictions != null) {
         predictions.tallies().clear();
       }
       widenedStarts.clear();
       sharingStarts.clear();
-      List<List<Integer>> groups = groupOutputs(outputs, grouping, forcedStarts, predictions,
-          exactRuns, widenedStarts, sharingStarts, options.groupBudget());
+      for (int h = chain.realOutputs(); h < outputs.size(); h++) {
+        // Each piece of a chain is a group of its own: its hidden output starts one.
+        forcedStarts.add(h);
+      }
+      List<List<Integer>> groups = VarkaOutputChain.ordered(
+          groupOutputs(outputs, grouping, forcedStarts, predictions, exactRuns, widenedStarts,
+              sharingStarts, options.groupBudget()), outputs, chain);
       // A pass reports its own grouping and the bodies it builds: what an earlier pass built and
       // threw away is not the emission's, while the loop's reactions and declines span passes.
       analysis.reached.removeIf(m -> m.family != VarkaEmitMechanism.Family.SIZE
@@ -1987,16 +2089,47 @@ public final class VarkaLoopEmitter {
     }
     java.util.HashMap<VarkaVectorIR, Integer> heights = new java.util.HashMap<>();
     int[] opNodes = {0};
+    boolean deep = false;
     // Counted over the lowered graph, which is what the analysis and the walk read; the plan
     // reads the lanes, which a lowering keeps. A list with no composite comes back as it is.
-    for (VarkaVectorIR root : VarkaDecimalLowering.lowerAll(outputs, options, Set.of())) {
+    List<VarkaVectorIR> lowered = VarkaDecimalLowering.lowerAll(outputs, options, Set.of());
+    for (VarkaVectorIR root : lowered) {
       budgetWalk(root, heights, opNodes);
-      if (VarkaEmitBudget.chainDepthExcess(options, root, heights::get) != 0
-          || (capOps && opNodes[0] > MAX_FUSED_NODES)) {
+      if (capOps && opNodes[0] > MAX_FUSED_NODES) {
         return false;
       }
+      if (VarkaEmitBudget.chainDepthExcess(options, root, heights::get) != 0) {
+        if (!options.chainOutputs()) {
+          return false;
+        }
+        deep = true;
+      }
     }
-    return true;
+    // An output over its depth cap fits where the emission cuts it into pieces that do
+    // (VARKA-776), which is asked of the emission's own cut, so the two cannot disagree.
+    return !deep || cutsToDepth(lowered, numInputs, options);
+  }
+
+  /** Whether {@link #chainToDepth} cuts every output of {@code lowered} under its depth cap. */
+  private static boolean cutsToDepth(List<VarkaVectorIR> lowered, int numInputs,
+      VarkaEmitOptions options) {
+    int literals = 0;
+    for (VarkaVectorIR root : lowered) {
+      var seen = new HashSet<VarkaVectorIR>();
+      Analysis.collectReached(root, seen);
+      for (VarkaVectorIR node : seen) {
+        if (node instanceof LiteralSlot slot) {
+          literals = Math.max(literals, slot.index() + 1);
+        }
+      }
+    }
+    try {
+      Analysis first = analyze(lowered, numInputs, literals, options, Set.of(),
+          VarkaOutputChain.Chain.NONE, true);
+      return chainToDepth(lowered, numInputs, first, literals, Set.of(), options) != null;
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
   }
 
   /**

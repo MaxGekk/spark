@@ -857,7 +857,13 @@ public sealed interface VarkaEmitOption
           new FlagTag("portSin", true), Subject.DEFAULTS, Optional.of(MathUnary.class)),
       new Flag("mathPortCos", Reason.MACHINE, false,
           VarkaEmitOptions::mathPortCos, Builder::mathPortCos,
-          new FlagTag("portCos", true), Subject.DEFAULTS, Optional.of(MathUnary.class)));
+          new FlagTag("portCos", true), Subject.DEFAULTS, Optional.of(MathUnary.class)),
+      // One output over the method budget as a chain of groups (VARKA-776). On: a kernel that
+      // declined with "cannot be regrouped smaller" is built, every other keeps its bytes. Off is
+      // the decline, which the budget suites pin.
+      new Flag("chainOutputs", Reason.REFERENCE, true,
+          VarkaEmitOptions::chainOutputs, Builder::chainOutputs,
+          new FlagTag("noChain", false)));
 
   /** The option with this name. */
   static VarkaEmitOption named(String name) {

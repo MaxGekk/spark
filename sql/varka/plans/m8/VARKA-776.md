@@ -46,42 +46,52 @@ does not inline boxes, which is the failure the row counts.
 A piece is made at the IR, so the grouping, the budgets, the drivers and the cost model see
 ordinary outputs and ordinary columns:
 
-* Cutting at node `X` of output `o` appends a **hidden output** (the root `X`, written to a scratch
-  plane, no validity, no destination) and rewrites `o`'s tree with each use of `X` replaced by a
-  **hidden column** (a `ColumnRef` of an ordinal past the kernel's real inputs, whose data segment
-  is that plane). Hidden outputs are the last outputs and hidden columns the last columns, so every
-  array the caller passes keeps its meaning.
+* Cutting at node `X` of output `o` appends a **hidden output** (the root `X`, written to its
+  planes of the scratch: its values at the driving lane's stride and its validity bits, no
+  destination) and rewrites `o`'s tree with each use of `X` replaced by a **hidden column** (a
+  `ColumnRef` of an ordinal past the kernel's real inputs, read from those planes, its validity
+  bits read as a column with nulls). Hidden outputs are the last outputs and hidden columns the
+  last columns, so every array the caller passes keeps its meaning.
 * The hidden outputs' groups are placed before the groups of the real outputs, and in dependency
-  order among themselves, so a piece's loop and its epilogue find the rows their producer stored.
+  order among themselves, so a piece's loop and its epilogue find the rows their producer stored
+  (all loops, then all epilogues, in group order).
+* Only the masked body writes and reads the validity plane; the producer's loop method zeroes it
+  before the first lane group ORs into it, as the driver does for a real output. A dense batch is
+  valid on every row, and no dense body reads a word.
 
 ### 3.2 Where to cut, and when
 
-Only when the size loop is stuck: a single-output group still over the budget, where it declines
-today. Every kernel that fits keeps its bytes, and the option `chainOutputs` (default on) turns the
-chain off, so the tests that show the decline pin it off and the matrix runs both values.
+Only where the output is stuck: a single-output group still over the byte budget, where it declined
+today, or an output over its depth cap (3.3). Every kernel that fits keeps its bytes, and the
+option `chainOutputs` (default on) turns the chain off, so the tests that show the decline pin it
+off and the matrix runs both values.
 
-A cut node `X` is a value node of the drive lane, outside every `IfElse` arm and condition of the
-tree, whose uses are all value nodes. The cut chosen is the one that minimizes the larger of the two
-pieces' weights (`VarkaEmitBudget.weightOf`), the producer being the subtree of `X` and the consumer
-the rest; a piece still over the budget is cut again by the same rule (a hidden output is an
-output). Each cut shrinks both pieces, so the chain ends.
+A cut node `X` is a value node with operands at the 64-bit stride the scratch planes take, whose
+lane count is the drive lane's (so a `DOUBLE` value in a kernel driven at the long lane qualifies,
+an `INT` one does not). The chain is taken only where no node of the output's tree is guarded
+(`Analysis.refusals`): a guard under an `IfElse` arm condemns by the lanes the arm selects, which
+the piece that holds it alone cannot know. The cut chosen is the one that minimizes the larger of
+the two pieces: by weight (`VarkaEmitBudget.weightOf`) for the byte budget, by height for the depth
+cap, the producer being the subtree of `X` and the consumer the rest with `X` a leaf. A piece still
+over is cut again by the same rule (a hidden output is an output). Each cut shrinks both pieces,
+so the chain ends; at most 8 links.
 
-### 3.3 The validity word
+### 3.3 The depth cap
 
-A masked consumer that loads `X` never visits its subtree, so the word of `X` is not computed there.
-The chain is taken only where it does not need it: the output's validity word is pure and uniform
-(an AND of input words, so served by the driver's bitmap pass before any loop runs), the consumer
-holds no guard whose condemning mask a word qualifies, and the tree holds no check that reads a
-word. Then the hidden column's word is the constant all-true: the lanes where `X` is null are
-computed on garbage, as they are in one method (the engine contract declares invalid lanes
-undefined), and the pass writes the output's validity from the original word. Any other shape keeps
-today's decline, with today's message.
+`VarkaEmitBudget.chainDepthCap` (64 for a tree that holds a port, 16 for a double tree) bounds one
+method's depth "by policy", and the compiler's `fitsBudgets` asks it before the emitter does. The
+haversine kernel with all five ports is 79 levels high, over 64, so the compile kept the `atan2`
+call for that reason before the byte budget was reached (774c measured the 9,570 bytes with the
+cap lifted). The cap is a property of a method, so it holds per piece: an output over it is cut by
+height (`chainToDepth`), each piece keeping the cap of the output it was cut from, and
+`fitsBudgets` answers yes for such an output exactly where that cut exists, by asking the
+emission's own cut. A piece without a port would otherwise take the lane's 16.
 
 ### 3.4 What is deliberately unchanged
 
 * A kernel whose groups all fit: no hidden output, no scratch, the same bytes and shape hash.
-* The drivers, the stages, the all-null shortcut (a hidden column is never dead, so a shortcut
-  waits for an output that reads a real dead column), the status OR and the group naming.
+* The drivers, the stages, the all-null shortcut (a hidden column is never dead, so it counts
+  for no output: the shortcut reads real columns), the status OR and the group naming.
 * The cost model: a chain emission groups without the prediction and the exact grouping, which
   index outputs in order.
 
@@ -130,14 +140,17 @@ batch. The emitted-bytes and budget suites and the coverage composition fuzz run
 
 1. The word plumbing misses a reader of a hidden column's word, which the liveness check
    (`assertWordsLive`) would show as a build failure, not a wrong answer.
-2. A cut inside a piece that C2 inlines worse than the whole: measured by the arms, not assumed.
-3. The scratch planes of a chain and of the strip or the prefix share one layout; the order is
+2. The validity plane is zeroed by the producer's loop method, whose masked body is the only
+   writer; a kernel whose producer's loop were skipped (the all-null shortcut) never reaches its
+   consumers either.
+3. A cut inside a piece that C2 inlines worse than the whole: measured by the arms, not assumed.
+4. The scratch planes of a chain and of the strip or the prefix share one layout; the order is
    prefixes, strip planes, chain planes.
 
 ## 8. Sequencing
 
-Part 776a: the plan, the option, the cut, the emitter changes and `VarkaOutputChainSuite`. Part
-776b: the haversine arms re-enabled and dry-run, the plan's outcome. The size is under 1,000
+Part 776a: the plan, the option, the cut, the depth cap, the emitter changes and
+`VarkaOutputChainSuite`. Part 776b: the haversine arms re-enabled and dry-run, the plan's outcome. The size is under 1,000
 counted lines against `varka-774c`; where it is not, 776b is its own pull request.
 
 ## 9. Outcome

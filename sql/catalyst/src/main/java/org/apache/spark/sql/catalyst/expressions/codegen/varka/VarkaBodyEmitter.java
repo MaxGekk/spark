@@ -70,7 +70,7 @@ final class VarkaBodyEmitter {
    */
   static void emitDriver(CodeBuilder cb, boolean dense, ClassDesc classDesc,
       List<VarkaVectorIR> outputs, Analysis analysis, int numLiterals, List<List<Integer>> groups) {
-    List<Integer> all = allOutputs(outputs);
+    List<Integer> all = allOutputs(outputs, analysis);
     Slots s = Slots.plan(dense, BodyMode.DRIVER, outputs, all, analysis, numLiterals, false, -1);
     if (analysis.options.driverOutputTable()) {
       emitTableDriver(cb, dense, classDesc, outputs, analysis, groups, s);
@@ -87,7 +87,7 @@ final class VarkaBodyEmitter {
    */
   private static void noteDriverReached(boolean dense, List<VarkaVectorIR> outputs,
       Analysis analysis) {
-    for (int o = 0; o < outputs.size(); o++) {
+    for (int o = 0; o < analysis.userOutputs(outputs.size()); o++) {
       if (servedByPass(analysis, dense, o)) {
         analysis.reach(VarkaEmitMechanism.BITMAP_PASS);
       }
@@ -210,7 +210,7 @@ final class VarkaBodyEmitter {
       List<VarkaVectorIR> outputs, Analysis analysis, int numLiterals,
       List<List<Integer>> groups) {
     boolean perGroup = analysis.options.methodByteBudget() > 0;
-    List<Integer> bodyOutputs = group >= 0 ? groups.get(group) : allOutputs(outputs);
+    List<Integer> bodyOutputs = group >= 0 ? groups.get(group) : allOutputs(outputs, analysis);
     if (perGroup && group < 0) {
       throw VarkaErrors.illegalArgument(
           "a " + mode + " body under the byte budget is one group's");
@@ -220,7 +220,8 @@ final class VarkaBodyEmitter {
     emitEmptyReturn(cb, analysis);
     emitSizes(cb, analysis, s);
     emitScratch(cb, analysis, s);
-    emitOutputSegments(cb, dense, mode, outputs, perGroup ? bodyOutputs : allOutputs(outputs),
+    emitOutputSegments(cb, dense, mode, outputs,
+        perGroup ? bodyOutputs : allOutputs(outputs, analysis),
         analysis, s);
     emitInputState(cb, dense, analysis, s);
     emitSpecies(cb, analysis, s);
@@ -388,9 +389,10 @@ final class VarkaBodyEmitter {
     cb.i2l();
   }
 
-  private static List<Integer> allOutputs(List<VarkaVectorIR> outputs) {
+  /** Every output the caller passes arrays for: a chain's hidden outputs are the groups' own. */
+  private static List<Integer> allOutputs(List<VarkaVectorIR> outputs, Analysis analysis) {
     List<Integer> all = new java.util.ArrayList<>();
-    for (int o = 0; o < outputs.size(); o++) {
+    for (int o = 0; o < analysis.userOutputs(outputs.size()); o++) {
       all.add(o);
     }
     return all;
@@ -449,7 +451,7 @@ final class VarkaBodyEmitter {
     cb.lload(analysis.scratchParam());
     cb.lload(s.dataBytes);
     cb.loadConstant((long) analysis.materialized.size() * Analysis.SCRATCH_VECTORS
-        + analysis.stripPlanes());
+        + analysis.stripPlanes() + analysis.chainPlanes());
     cb.lmul();
     cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
     cb.astore(s.scratchSeg);
@@ -466,6 +468,21 @@ final class VarkaBodyEmitter {
       List<VarkaVectorIR> outputs, List<Integer> prologueOutputs, Analysis analysis, Slots s) {
     for (int o : prologueOutputs) {
       VarkaVectorIR root = outputs.get(o);
+      if (analysis.chain.hiddenOutput(o)) {
+        // A chain's hidden output is written to its planes of the scratch, its bits zeroed by its
+        // loop method before the first lane group ORs into them (the driver never reaches it).
+        int position = o - analysis.chain.realOutputs();
+        emitChainSegment(cb, analysis, s, position, false, s.dstSeg[o], s.dataBytes);
+        if (!dense && s.dstValSeg[o] >= 0) {
+          emitChainSegment(cb, analysis, s, position, true, s.dstValSeg[o],
+              wordWrites(analysis) ? -1 : s.validityBytes);
+          if (mode == BodyMode.LOOP) {
+            cb.aload(s.dstValSeg[o]);
+            cb.invokestatic(SUPPORT, "zero", ZERO);
+          }
+        }
+        continue;
+      }
       if (root instanceof WidenDecimal || root instanceof InterleaveDecimal) {
         // A decimal output writes Arrow's sixteen-byte slot a row, whatever the driving lane's
         // stride; tested first, as a decimal input's segment is.
@@ -524,6 +541,35 @@ final class VarkaBodyEmitter {
   }
 
   /**
+   * The segment of one of a chain's planes (VARKA-776), {@code position} counted from the first
+   * hidden one: {@code ofAddress(scratch + plane * dataBytes, bytes)}, the plane a batch's rows
+   * take at the driving lane's stride. {@code bytes} is the local holding the size to map, or -1
+   * for the whole words of the validity bits ({@code ((length + 63) / 64) * 8}).
+   */
+  private static void emitChainSegment(CodeBuilder cb, Analysis analysis, Slots s, int position,
+      boolean validity, int destSlot, int bytes) {
+    cb.lload(analysis.scratchParam());
+    cb.lload(s.dataBytes);
+    cb.loadConstant((long) analysis.chainPlane(position, validity));
+    cb.lmul();
+    cb.ladd();
+    if (bytes >= 0) {
+      cb.lload(bytes);
+    } else {
+      cb.iload(analysis.lane.pLength);
+      cb.loadConstant(63);
+      cb.iadd();
+      cb.i2l();
+      cb.loadConstant(64L);
+      cb.ldiv();
+      cb.loadConstant(3);
+      cb.lshl();
+    }
+    cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
+    cb.astore(destSlot);
+  }
+
+  /**
    * {@code local = VarkaVectorSupport.ofAddress(param[index], ((length + 63) / 64) * 8)}: a bitmap
    * mapped to its last whole 64-bit word.
    */
@@ -561,6 +607,22 @@ final class VarkaBodyEmitter {
   private static void emitInputState(CodeBuilder cb, boolean dense, Analysis analysis, Slots s) {
     for (int i = 0; i < analysis.numInputs; i++) {
       if ((s.inputs >>> i & 1L) == 0) {
+        continue;
+      }
+      if (analysis.chain.hiddenInput(i)) {
+        // A chain's hidden column: its planes of the scratch. Its bits are read like a column's
+        // with nulls, never dead, which is what its producer's rows may be.
+        int position = i - analysis.chain.realInputs();
+        if (s.srcSeg[i] >= 0) {
+          emitChainSegment(cb, analysis, s, position, false, s.srcSeg[i], s.dataBytes);
+        }
+        if (!dense && !s.deadRefs.contains(s.word[i])) {
+          cb.loadConstant(0);
+          cb.istore(s.dead[i]);
+          cb.loadConstant(1);
+          cb.istore(s.hasNulls[i]);
+          emitChainSegment(cb, analysis, s, position, true, s.srcValSeg[i], s.validityBytes);
+        }
         continue;
       }
       if (dense || s.deadRefs.contains(s.word[i])) {
@@ -631,9 +693,9 @@ final class VarkaBodyEmitter {
   private static boolean shortcutApplies(boolean dense, List<VarkaVectorIR> outputs,
       Analysis analysis) {
     boolean applies = !dense;
-    for (VarkaVectorIR root : outputs) {
-      applies &= analysis.columns.get(root) != 0L && !analysis.skipping.get(root)
-          && !VarkaVectorIR.writesBitmaps(root);
+    for (VarkaVectorIR root : outputs.subList(0, analysis.userOutputs(outputs.size()))) {
+      applies &= (analysis.columns.get(root) & analysis.userInputBits()) != 0L
+          && !analysis.skipping.get(root) && !VarkaVectorIR.writesBitmaps(root);
     }
     return applies;
   }
@@ -651,9 +713,9 @@ final class VarkaBodyEmitter {
     if (!shortcutApplies(dense, outputs, analysis)) {
       return null;
     }
-    long[] sets = new long[outputs.size()];
+    long[] sets = new long[analysis.userOutputs(outputs.size())];
     for (int o = 0; o < sets.length; o++) {
-      sets[o] = analysis.columns.get(outputs.get(o));
+      sets[o] = analysis.columns.get(outputs.get(o)) & analysis.userInputBits();
     }
     return sets;
   }
@@ -2049,7 +2111,9 @@ final class VarkaBodyEmitter {
    * are decided by one predicate, read from both sides, so they cannot disagree.
    */
   private static boolean servedByPass(Analysis analysis, boolean dense, int o) {
-    return !dense && analysis.served[o] != null;
+    // A chain's hidden output writes validity in the masked body alone, into its plane of the
+    // scratch: a dense batch is valid on every row, and no dense body reads a word (VARKA-776).
+    return (dense && analysis.chain.hiddenOutput(o)) || (!dense && analysis.served[o] != null);
   }
 
   /**
@@ -2152,7 +2216,7 @@ final class VarkaBodyEmitter {
    */
   private static String outputPlan(Analysis analysis, boolean dense, List<VarkaVectorIR> outputs) {
     StringBuilder plan = new StringBuilder();
-    for (int o = 0; o < outputs.size(); o++) {
+    for (int o = 0; o < analysis.userOutputs(outputs.size()); o++) {
       BitmapPass pass = servedByPass(analysis, dense, o) ? analysis.served[o] : null;
       if (pass != null) {
         int[] ords = pass.ordinals();

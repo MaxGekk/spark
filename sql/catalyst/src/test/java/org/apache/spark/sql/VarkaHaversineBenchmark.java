@@ -827,10 +827,12 @@ public class VarkaHaversineBenchmark extends VarkaBenchmarkBase {
           && !holds(trigCall.fused().outputs().get(0), MathFn.COS);
       require(!trigTaken || holds(trigCall.fused().outputs().get(0), MathFn.ATAN2),
           "the sin and cos ports arm lost its atan2 call");
-      // Risk 3 came true in the dry run on the laptop (256 and 512 bits): the kernel with all five
-      // ports is 9,570 bytes, over the 8,000-byte method budget (HugeMethodLimit), so the
-      // compile keeps the atan2 call and this arm is left out with a note (row 776's chain is
-      // the way out); the arm stays so a later budget or chain change shows up in a run.
+      // The kernel with all five ports (four sin and cos, one atan2) is 79 levels high and 9,570
+      // bytes in its masked loop: over the depth cap of a port's tree and over the 8,000-byte
+      // method budget (HugeMethodLimit), so until row 776 the compile kept the atan2 call and this
+      // arm was left out. Now the output is cut into a chain of groups (VarkaOutputChain), each
+      // under both, its crossing values in the kernel's scratch. The taken test below still holds
+      // the arm to a tree with no call, so a host whose ports decline shows as left out.
       Arm trigPort = arm("the sin, cos and atan2 ports", trig.withMathPortAtan2(true), loader);
       boolean trigPortTaken = trigTaken && noTrigCalls(trigPort)
           && !holds(trigPort.fused().outputs().get(0), MathFn.ATAN2);
