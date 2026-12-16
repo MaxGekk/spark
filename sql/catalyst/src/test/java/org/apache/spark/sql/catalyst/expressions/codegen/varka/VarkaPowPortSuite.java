@@ -567,7 +567,8 @@ public final class VarkaPowPortSuite {
     VarkaVectorIR root = port.pow(X, Y);
     int d = depth(root, new HashMap<>());
     int added = 0;
-    var options = portBase();
+    // The cap itself: the form with no chain, which cuts a tree past it into pieces (VARKA-776).
+    var options = portBase().withChainOutputs(false);
     // Add one level at a time until the compiler's mirror declines: the stop is the cap.
     boolean declined = false;
     for (int i = 0; i <= 2 * VarkaEmitBudget.POW_PORT_MAX_CHAIN_DEPTH && !declined; i++) {

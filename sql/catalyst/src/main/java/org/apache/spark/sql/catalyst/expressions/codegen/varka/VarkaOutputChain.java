@@ -122,8 +122,10 @@ final class VarkaOutputChain {
     caps.put(o, cap);
     caps.put(outputs.size(), cap);
     boolean first = chain == Chain.NONE;
-    if (!words.containsKey(o) && !(!first && chain.hiddenOutput(o))
-        && analysis.pureWord.get(root) != null) {
+    // The word an output has before its first cut: once its tree holds a hidden column, its word
+    // is over an ordinal the caller passes no bitmap for.
+    boolean uncut = (analysis.columns.get(root) & ~analysis.userInputBits()) == 0L;
+    if (uncut && !(!first && chain.hiddenOutput(o)) && analysis.pureWord.get(root) != null) {
       words.put(o, analysis.pureWord.get(root));
     }
     return Optional.of(new Cut(List.copyOf(rewritten), numInputs + 1,
@@ -186,7 +188,7 @@ final class VarkaOutputChain {
     return nodes.stream().mapToLong(VarkaEmitBudget::weightOf).sum();
   }
 
-  /** The height of {@code node} as the analysis counts it, a leaf being 0 and {@code leaf} one. */
+  /** The height of {@code node} as the analysis counts it, a leaf and {@code leaf} being 0. */
   private static int height(VarkaVectorIR node, VarkaVectorIR leaf,
       Map<VarkaVectorIR, Integer> memo) {
     if (node.equals(leaf)) {

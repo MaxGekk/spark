@@ -2107,14 +2107,19 @@ public final class VarkaLoopEmitter {
     }
     // An output over its depth cap fits where the emission cuts it into pieces that do
     // (VARKA-776), which is asked of the emission's own cut, so the two cannot disagree.
-    return !deep || cutsToDepth(lowered, numInputs, options);
+    return !deep || cutsToDepth(outputs, numInputs, options);
   }
 
-  /** Whether {@link #chainToDepth} cuts every output of {@code lowered} under its depth cap. */
-  private static boolean cutsToDepth(List<VarkaVectorIR> lowered, int numInputs,
+  /**
+   * Whether {@link #chainToDepth} cuts every output of {@code outputs} under its depth cap, over
+   * the graph {@link #emit} analyses: the composites lowered, the decimal int arm applied.
+   */
+  private static boolean cutsToDepth(List<VarkaVectorIR> outputs, int numInputs,
       VarkaEmitOptions options) {
+    var lowered = VarkaDecimalLowering.lowerAllAndShared(outputs, options, Set.of());
+    List<VarkaVectorIR> prepared = VarkaDecimalIntArm.apply(lowered.outputs(), options);
     int literals = 0;
-    for (VarkaVectorIR root : lowered) {
+    for (VarkaVectorIR root : prepared) {
       var seen = new HashSet<VarkaVectorIR>();
       Analysis.collectReached(root, seen);
       for (VarkaVectorIR node : seen) {
@@ -2124,9 +2129,10 @@ public final class VarkaLoopEmitter {
       }
     }
     try {
-      Analysis first = analyze(lowered, numInputs, literals, options, Set.of(),
+      Analysis first = analyze(prepared, numInputs, literals, options, lowered.sharedWords(),
           VarkaOutputChain.Chain.NONE, true);
-      return chainToDepth(lowered, numInputs, first, literals, Set.of(), options) != null;
+      return chainToDepth(prepared, numInputs, first, literals, lowered.sharedWords(), options)
+          != null;
     } catch (IllegalArgumentException e) {
       return false;
     }

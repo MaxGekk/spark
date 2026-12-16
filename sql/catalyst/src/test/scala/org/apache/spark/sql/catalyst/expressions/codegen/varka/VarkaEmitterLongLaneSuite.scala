@@ -99,6 +99,7 @@ class VarkaEmitterLongLaneSuite extends VarkaEmitterTestBase with VarkaOwnJvm {
         }
       }
     val auto = VarkaMatrix.base.withMaxChainDepth(VarkaEmitBudget.AUTO_CHAIN_DEPTH)
+      .withChainOutputs(false)
       .withValidityByWidth(true).withChainCapLongBits(0)
       .withMethodByteBudget(VarkaEmitOptions.DEFAULTS.methodByteBudget())
     def fits(root: VarkaVectorIR, options: VarkaEmitOptions): Boolean =
@@ -145,6 +146,7 @@ class VarkaEmitterLongLaneSuite extends VarkaEmitterTestBase with VarkaOwnJvm {
     // over 130 ops, and without a byte budget a kernel is capped at MAX_FUSED_NODES of them,
     // whatever its depth.
     val auto = VarkaMatrix.base.withMaxChainDepth(VarkaEmitBudget.AUTO_CHAIN_DEPTH)
+      .withChainOutputs(false)
       .withValidityByWidth(true).withChainCapLongBits(0)
       .withMethodByteBudget(VarkaEmitOptions.DEFAULTS.methodByteBudget())
     val lit = new LiteralSlot(0, LaneType.LONG)
@@ -202,6 +204,7 @@ class VarkaEmitterLongLaneSuite extends VarkaEmitterTestBase with VarkaOwnJvm {
     // them, and DOUBLE's vector being as wide as the long one does not make the BIGINT reading
     // its own. A tree of two lanes keeps 16 too, whichever lane its root is on.
     val auto = VarkaMatrix.base.withMaxChainDepth(VarkaEmitBudget.AUTO_CHAIN_DEPTH)
+      .withChainOutputs(false)
       .withValidityByWidth(true).withChainCapLongBits(0)
     def greatests(lane: LaneType): VarkaVectorIR =
       (0 until 3).foldLeft[VarkaVectorIR](new ColumnRef(0, lane))(
