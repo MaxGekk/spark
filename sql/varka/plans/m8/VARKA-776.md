@@ -114,7 +114,6 @@ the option; the coverage and fuzz suites draw it.
 1. A hidden column's word read where the liveness pass missed a reader: a build failure
    (`assertWordsLive`), not a wrong answer.
 2. A piece C2 compiles worse than the whole: the arms measure it.
-3. The scratch holds, in order, the prefixes', the strip's and the chain's planes.
 
 ## 7. Sequencing
 
