@@ -158,13 +158,16 @@ public final class VarkaOutputChainSuite {
     return !isNull.test(i) && !isNull.test(i + 1);
   }
 
-  /** Checks {@code kernel}'s output 0 against the reference, and {@code whole}'s if given. */
+  /**
+   * Checks output 0 of {@code kernel} against the reference, and {@code whole}'s if given, and the
+   * second output, {@code sqrt(x)}, where {@code outs} is 2.
+   */
   private static void checkAnswers(VarkaFusedKernel kernel, VarkaFusedKernel whole, int levels,
-      String what, int[] lengths) {
+      int outs, String what, int[] lengths) {
     for (int length : lengths) {
       for (IntPredicate isNull : PATTERNS) {
         try (Arena arena = Arena.ofConfined()) {
-          Batch b = Batch.of(arena, 1, length, isNull);
+          Batch b = Batch.of(arena, outs, length, isNull);
           assertEquals(0, b.run(kernel), what + ": the kernel declined a batch");
           Batch w = whole == null ? null : Batch.of(arena, 1, length, isNull);
           if (w != null) {
@@ -179,6 +182,12 @@ public final class VarkaOutputChainSuite {
                   b.bits(0, i), where + ": bits");
               if (w != null) {
                 assertEquals(w.bits(0, i), b.bits(0, i), where + ": the single method's bits");
+              }
+            }
+            if (outs == 2) {
+              assertEquals(!isNull.test(i), b.valid(1, i), where + ": validity beside");
+              if (!isNull.test(i)) {
+                assertEquals(Double.doubleToRawLongBits(Math.sqrt(inputX(i))), b.bits(1, i), where);
               }
             }
           }
@@ -209,7 +218,7 @@ public final class VarkaOutputChainSuite {
       try {
         assertTrue(chainedLoaded.kernel().scratchBytesPerRow() > 0, "a chain's planes are scratch");
         assertEquals(0, wholeLoaded.kernel().scratchBytesPerRow());
-        checkAnswers(chainedLoaded.kernel(), wholeLoaded.kernel(), levels, lanes + " lanes",
+        checkAnswers(chainedLoaded.kernel(), wholeLoaded.kernel(), levels, 1, lanes + " lanes",
             LENGTHS);
       } finally {
         chainedLoaded.loader().release();
@@ -230,24 +239,7 @@ public final class VarkaOutputChainSuite {
       for (String m : methods(chained)) {
         assertTrue(VarkaEmitterTestSupport.codeSize(chained.bytes(), m) <= SMALL, m);
       }
-      for (int length : new int[] {1, 5, 8, 9, 1025}) {
-        for (IntPredicate isNull : PATTERNS) {
-          try (Arena arena = Arena.ofConfined()) {
-            Batch b = Batch.of(arena, 2, length, isNull);
-            assertEquals(0, b.run(loaded.kernel()));
-            for (int i = 0; i < length; i++) {
-              if (expectValid(isNull, i)) {
-                assertEquals(Double.doubleToRawLongBits(reference(levels, inputX(i), inputY(i))),
-                    b.bits(0, i), "length " + length + ", row " + i);
-              }
-              assertEquals(!isNull.test(i), b.valid(1, i), "the beside output's validity");
-              if (!isNull.test(i)) {
-                assertEquals(Double.doubleToRawLongBits(Math.sqrt(inputX(i))), b.bits(1, i));
-              }
-            }
-          }
-        }
-      }
+      checkAnswers(loaded.kernel(), null, levels, 2, "beside", new int[] {1, 5, 8, 9, 1025});
     } finally {
       loaded.loader().release();
     }
@@ -294,7 +286,7 @@ public final class VarkaOutputChainSuite {
     var loaded = VarkaEmitterFixtures.load(chained);
     try {
       assertTrue(loops(chained) >= 2, methods(chained).toString());
-      checkAnswers(loaded.kernel(), null, levels, "depth", new int[] {1, 4, 5, 8, 9, 64, 1025});
+      checkAnswers(loaded.kernel(), null, levels, 1, "depth", new int[] {1, 4, 5, 8, 9, 64, 1025});
     } finally {
       loaded.loader().release();
     }
