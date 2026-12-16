@@ -706,8 +706,8 @@ import com.sun.management.HotSpotDiagnosticMXBean;
  *        ordinary body, with no overflow, window or non-finite path, in every lane, and the
  *        library's call over only the lanes the body does not cover
  *        ({@code VarkaVectorIR.MathFinish}), where the blended port computes every path in every
- *        lane. Both answer the bits of {@code Math.sinh}, {@code Math.cosh} wherever the compiler
- *        builds them, JDK 25. Read by the compiler when it builds the node, never by the
+ *        lane. Both answer the bits of {@code Math.sinh} and {@code Math.cosh} wherever the
+ *        compiler builds them, JDK 25. Read by the compiler when it builds the node, never by the
  *        emitter, so the forms are three trees and key apart by construction. False, the
  *        default, until the dispatched form measures faster on the EPYC runners
  *        ({@code VARKA-760.md}).

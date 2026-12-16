@@ -214,6 +214,12 @@ The table is also in the pull request.
   without its own flag, the call stays where the option is off, at level 2 (no D2L) and where
   no lane count is baked.
 - The option suites (`VarkaEmitOptionClassSuite` reads the new selector row).
+- Not covered: the planted faults reach the blended `cosh` only (`coshDispatched` takes no
+  `Fault`), so the differential against `StrictMath` and the blended kernel is the one guard on
+  the dispatched body; the shared lines are `coshSmallT` alone, the rest is written twice.
+- Not decided here: the gate's `!convertsFallBack()` is `sinh`'s (760a's measurement of 56 bytes
+  a row at level 2). With the AVX2 D2L form since 343b2 it may be needless; an allocation run of
+  both dispatched forms at `useAVX=2` would say, and is row 760's.
 
 ### 10.6 Predictions, registered before the run
 

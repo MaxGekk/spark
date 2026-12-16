@@ -400,8 +400,8 @@ final class VarkaMathCompiler {
 
   /**
    * Whether the port flag of {@code fn} is on in {@code options}: {@code sinh}'s and
-   * {@code cosh}'s also where
-   * {@code mathPortDispatch} builds it as its dispatched form ({@link #dispatches}).
+   * {@code cosh}'s also where {@code mathPortDispatch} builds them as their dispatched forms
+   * ({@link #dispatches}).
    */
   private static boolean flagged(MathFn fn, VarkaEmitOptions options) {
     return switch (fn) {

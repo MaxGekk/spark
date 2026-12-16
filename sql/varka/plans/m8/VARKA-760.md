@@ -121,7 +121,8 @@ leave them.
 - "a warmed dispatched sinh kernel allocates nothing a batch", on the ordinary, one-in-64 and
   every-row-special classes: the row 759 failure (a helper that boxes) must not return.
 - `VarkaMathCompilerSuite`: the option builds the finish with and without `mathPortSinh`, keeps
-  the call where it is off, and leaves `cosh` alone; `portBase` turns the option off, as it
+  the call where it is off (and, from part 761e, the same for `cosh`, `VARKA-761.md` section 10);
+  `portBase` turns the option off, as it
   does every port flag a matrix configuration could turn on.
 - The option suites (`VarkaEmitOptionSuite`, `VarkaEmitOptionClassSuite`, `VarkaMatrixSuite`,
   `VarkaShapeCacheSuite`): the table equals the record, the tag renders empty at the defaults.
@@ -175,7 +176,7 @@ AVX512DQ, so the 7763 and any AVX2 host; a JDK other than 25). Arm 5, the previe
 label and place instead of being replaced as 6 says: renaming it would move a committed case
 name. `-Dvarka.bench.functions=sinh,cosh,tanh` limits a run to those functions, drawn as the
 whole run draws them; with the workflow's `sections` input the three sections splice into the
-committed 9V45 file, past `exp`'s unsettled section (m10 item 145). `cosh` and `tanh` have no
-emitted form, so their scoring (arm 5 against arm 4, per section 6.1) comes from the same run.
+committed 9V45 file, past `exp`'s unsettled section (m10 item 145). `cosh` has an emitted form
+from part 761e (`VARKA-761.md` section 10); `tanh` has none, so its scoring (arm 5 against arm 4, per section 6.1) comes from the same run.
 Left: the 9V45 runs at 512 and 256 bits (the dispatch commands in the pull request), the scoring, and the
 default.

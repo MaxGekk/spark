@@ -194,6 +194,9 @@ public final class VarkaMathDispatchSuite {
     var list = new ArrayList<Long>();
     double[] centers = {22.0, 1.0, Math.nextDown(1.0), 0x1p-28, Math.nextDown(0x1p-28), 0.0,
         710.4758600739439, 709.0, 709.782712893384, 0.34657359027997264, 0x1p-54, 0x1p-55,
+        // The words the dispatch compares: cosh's 0.5*ln2 (0x3fd62e43) and o_threshold's
+        // (0x40862E42), each the first double of its high word.
+        Double.longBitsToDouble(0x3fd62e43L << 32), Double.longBitsToDouble(0x40862e42L << 32),
         Double.MIN_NORMAL, Double.MIN_VALUE, Double.MAX_VALUE, Double.POSITIVE_INFINITY};
     for (double c : centers) {
       long bits = Double.doubleToRawLongBits(c);
