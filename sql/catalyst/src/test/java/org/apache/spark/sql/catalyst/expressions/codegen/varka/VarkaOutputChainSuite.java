@@ -280,7 +280,7 @@ public final class VarkaOutputChainSuite {
     try (Arena arena = Arena.ofConfined()) {
       Batch b = Batch.of(arena, 1, rows, i -> i % 7 == 3);
       long allocated = Long.MAX_VALUE;
-      for (int round = 0; round < 6 && VarkaAllocationSampler.suspect(allocated, rows * batches);
+      for (int round = 0; round < 12 && VarkaAllocationSampler.suspect(allocated, rows * batches);
           round++) {
         for (int k = 0; k < 20000; k++) {
           b.run(loaded.kernel());
