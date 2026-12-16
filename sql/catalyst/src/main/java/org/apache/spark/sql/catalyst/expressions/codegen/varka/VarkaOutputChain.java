@@ -150,6 +150,7 @@ final class VarkaOutputChain {
     for (VarkaVectorIR node : tree) {
       Lane lane = Lane.of(node.laneType());
       if (node == root || node instanceof Cond || VarkaVectorIR.childrenOf(node).length == 0
+          || changesLane(node)
           || !stridesAsPlane(lane) || !analysis.sameCount(lane)
           || (!byDepth && VarkaEmitBudget.weightOf(node) <= 0)) {
         continue;
@@ -161,6 +162,18 @@ final class VarkaOutputChain {
       }
     }
     return best;
+  }
+
+  /**
+   * Whether {@code node} reads its operand at another lane: a reinterpretation, a conversion or a
+   * widening or narrowing. A hidden output of one stores a vector C2 did not keep out of the heap
+   * (the haversine kernel cut at a reinterpretation boxed a vector a lane group in every piece),
+   * so such a node is passed over for the node below or above it.
+   */
+  private static boolean changesLane(VarkaVectorIR node) {
+    return node instanceof VarkaVectorIR.ReinterpretLane
+        || node instanceof VarkaVectorIR.ConvertLane || node instanceof VarkaVectorIR.WidenLane
+        || node instanceof VarkaVectorIR.NarrowLane;
   }
 
   /** The weight or the height of {@code from}'s tree, with {@code leaf} a leaf if it is given. */

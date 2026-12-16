@@ -63,7 +63,9 @@ Only where the output is stuck, or over its depth cap: where it declined or was 
 kernel that fits keeps its bytes. The option `chainOutputs` (default on) turns it off.
 
 A cut node is a value node with operands whose lane takes one 64-bit plane and has the drive lane's
-count (a `DOUBLE` value in a long-driven kernel qualifies, an `INT` one does not). No node of the
+count (a `DOUBLE` value in a long-driven kernel qualifies, an `INT` one does not), and is not a
+reinterpretation, conversion, widening or narrowing: the haversine kernel cut at a reinterpretation
+boxed a vector a lane group in every piece, and cut a node away from it did not. No node of the
 tree may be guarded (`Analysis.refusals`): a guard under an `IfElse` arm condemns by the lanes the
 arm selects, which the piece that holds it alone cannot know. The cut is the one that minimizes
 the larger piece, the producer being the subtree of `X` and the consumer the rest with `X` a leaf,
