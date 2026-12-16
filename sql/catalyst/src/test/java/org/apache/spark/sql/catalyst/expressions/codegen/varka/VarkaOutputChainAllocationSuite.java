@@ -31,9 +31,8 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaEmitterFixtu
 import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaOutputChainSuite.Batch;
 
 /**
- * A warmed batch of a chain of groups (VARKA-776) allocates nothing. Apart from
- * {@link VarkaOutputChainSuite}, which runs the kernel at three widths: a JVM whose Vector API
- * calls have seen another species compiles a piece that boxes a vector a lane group.
+ * A warmed batch of a chain of groups (VARKA-776) allocates nothing; in a JVM of its own, since
+ * after {@link VarkaOutputChainSuite}'s three widths the JIT compiles a piece that boxes a vector.
  */
 @VarkaSuite(ownJvm = true)
 public final class VarkaOutputChainAllocationSuite {
@@ -47,8 +46,8 @@ public final class VarkaOutputChainAllocationSuite {
     int batches = 64;
     try (Arena arena = Arena.ofConfined()) {
       Batch b = Batch.of(arena, 1, rows, i -> i % 7 == 3);
-      // The pieces are compiled when the kernel stops allocating: C2 takes some seconds a piece,
-      // and a loaded machine more, so the warm-up is rounds of a few batches under a deadline.
+      // C2 takes some seconds a piece, and a loaded machine more: rounds of a few batches, under
+      // a deadline, until the kernel stops allocating.
       long allocated = Long.MAX_VALUE;
       long deadline = System.nanoTime() + 180_000_000_000L;
       for (int round = 0; round < 80 && System.nanoTime() < deadline
