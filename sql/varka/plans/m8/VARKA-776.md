@@ -123,9 +123,7 @@ the haversine arms and the outcome. Neither is over 1,000 counted lines.
 
 ## 8. Outcome
 
-*16 December 2026.* Part 776a is built: `VarkaOutputChain` cuts a single output over the byte budget at
-one node, the pieces are groups whose crossing values and validity bits are planes of the scratch,
-and `VarkaOutputChainSuite` holds the answers, the budgets and the allocation. Two things differ
-from 3.1 as first written: the validity word crosses as a plane (a word that is a constant, or one
-rebuilt from input words, would not do for a tree whose word is computed), and a node that changes
-its operand's lane is never the cut. Part 776b, the depth cut, is stacked on it.
+*16 December 2026.* Part 776a is built: `VarkaOutputChain` cuts a single output over the byte budget
+at one node, each piece a group whose crossing values and validity bits are planes of the scratch,
+held by `VarkaOutputChainSuite` and `VarkaOutputChainAllocationSuite`. The validity word crosses as
+a plane, and a node that changes its operand's lane is never the cut. Part 776b is stacked on it.
