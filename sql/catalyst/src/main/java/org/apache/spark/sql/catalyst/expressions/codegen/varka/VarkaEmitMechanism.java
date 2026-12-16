@@ -100,6 +100,7 @@ enum VarkaEmitMechanism {
   PREDICTION_DROPPED(Family.SIZE, "the prediction dropped"),
   PLANNED_STAGES(Family.SIZE, "a driver split into stages by the plan before the first build"),
   PLAN_CORRECTED(Family.SIZE, "a reaction correcting the planned build"),
+  OUTPUT_CHAINED(Family.SIZE, "an output over the method budget cut into a chain of groups"),
   METHOD_CAP_REFUSAL(Family.SIZE,
       "a method the class-file cap refused, read as the measurement of that method"),
 

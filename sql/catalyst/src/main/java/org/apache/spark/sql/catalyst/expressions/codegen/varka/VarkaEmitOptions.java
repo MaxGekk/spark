@@ -746,6 +746,12 @@ import com.sun.management.HotSpotDiagnosticMXBean;
  *        measures it; built only where the start-up probe agrees.
  * @param mathPortCos the same for {@code cos} from {@code s_cos.S}; {@code sec} and {@code csc}
  *        ride the two ports as {@code 1 / cos} and {@code 1 / sin}.
+ * @param chainOutputs whether an output whose one method is over {@link #methodByteBudget} is
+ *        emitted as a chain of groups (VARKA-776): the output cut at a shared node, the pieces
+ *        before the cut written to the kernel's scratch and the pieces after it reading them,
+ *        each piece its own loop and epilogue under the budget. True, the default, changes a
+ *        kernel only where it declined with "cannot be regrouped smaller", so every kernel that
+ *        fits keeps its bytes; false keeps that decline, the form the tests of the decline pin.
  */
 public record VarkaEmitOptions(
     int groupBudget,
@@ -833,7 +839,8 @@ public record VarkaEmitOptions(
     boolean stripCalls,
     TableLookupForm tableLookup,
     boolean mathPortSin,
-    boolean mathPortCos) {
+    boolean mathPortCos,
+    boolean chainOutputs) {
 
   /**
    * The three mod-7 lowerings. {@link #MAGIC} is what ships: two 15-bit digit-sum folds followed
@@ -1144,7 +1151,8 @@ public record VarkaEmitOptions(
           false, false, false, false, false,
           false, false, false, false, false,
           false, true, true, true, true, false, false,
-          DecimalWideMulLow.LIMBS, DecimalSignWord.ASHR, false, TableLookupForm.AUTO, false, false);
+          DecimalWideMulLow.LIMBS, DecimalSignWord.ASHR, false, TableLookupForm.AUTO, false, false,
+          true);
 
   public VarkaEmitOptions {
     if (groupBudget < 1) {
@@ -1322,6 +1330,7 @@ public record VarkaEmitOptions(
       b.tableLookup = tableLookup;
       b.mathPortSin = mathPortSin;
       b.mathPortCos = mathPortCos;
+      b.chainOutputs = chainOutputs;
     return b;
   }
 
@@ -1413,6 +1422,7 @@ public record VarkaEmitOptions(
     private TableLookupForm tableLookup;
     private boolean mathPortSin;
     private boolean mathPortCos;
+    private boolean chainOutputs;
 
     private Builder() {
     }
@@ -1847,6 +1857,11 @@ public record VarkaEmitOptions(
       return this;
     }
 
+    public Builder chainOutputs(boolean chain) {
+      this.chainOutputs = chain;
+      return this;
+    }
+
     public VarkaEmitOptions build() {
       return new VarkaEmitOptions(
           groupBudget, fusedCeiling, cse, shareChronoPrefix, denseValidityOnce,
@@ -1869,7 +1884,7 @@ public record VarkaEmitOptions(
           mathPortTanh, mathPortExp, mathPortExpm1, mathPortLog, mathPortLog10, mathPortLog1p,
           mathPortPow, mathPortAsin, mathPortAcos, mathPortAtan, mathPortAtan2, mathPortHypot,
           mathPortDispatch, decimalWideMulLow,
-          decimalSignWord, stripCalls, tableLookup, mathPortSin, mathPortCos);
+          decimalSignWord, stripCalls, tableLookup, mathPortSin, mathPortCos, chainOutputs);
     }
   }
 
@@ -2245,6 +2260,11 @@ public record VarkaEmitOptions(
   /** Whether the compiler builds {@code cos} as its port ({@link #mathPortCos}). */
   public VarkaEmitOptions withMathPortCos(boolean port) {
     return toBuilder().mathPortCos(port).build();
+  }
+
+  /** Whether an output over the method budget is emitted as a chain ({@link #chainOutputs}). */
+  public VarkaEmitOptions withChainOutputs(boolean chain) {
+    return toBuilder().chainOutputs(chain).build();
   }
 
   public boolean isDefault() {

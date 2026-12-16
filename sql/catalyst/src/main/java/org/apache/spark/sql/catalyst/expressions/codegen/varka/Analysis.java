@@ -581,6 +581,44 @@ final class Analysis {
   Map<VarkaVectorIR, Materialized> materialized = Map.of();
 
   /**
+   * The chain this emission's outputs form, set before any root is analysed (VARKA-776): which
+   * columns and outputs past the caller's are hidden, read from and written to planes of the
+   * scratch. {@link VarkaOutputChain.Chain#NONE} for every emission whose groups fit.
+   */
+  VarkaOutputChain.Chain chain = VarkaOutputChain.Chain.NONE;
+
+  /** The outputs the caller passes arrays for: all of them but a chain's hidden ones. */
+  int userOutputs(int outputs) {
+    return Math.min(outputs, chain.realOutputs());
+  }
+
+  /** The input columns the caller passes arrays for: all of them but a chain's hidden ones. */
+  int userInputs() {
+    return Math.min(numInputs, chain.realInputs());
+  }
+
+  /** The bits of the inputs the caller passes arrays for. */
+  long userInputBits() {
+    int n = userInputs();
+    return n >= Long.SIZE ? -1L : (1L << n) - 1L;
+  }
+
+  /** The planes of scratch a chain takes: a hidden output's values and its validity bits. */
+  int chainPlanes() {
+    return 2 * chain.links(numInputs);
+  }
+
+  /**
+   * The plane of hidden column or output {@code position}, counted from the first hidden one, whose
+   * values are plane {@code 2 * position} of the chain's and its validity bits the next: after the
+   * materialized prefixes' and the strip's.
+   */
+  int chainPlane(int position, boolean validity) {
+    return materialized.size() * SCRATCH_VECTORS + stripPlanes() + 2 * position
+        + (validity ? 1 : 0);
+  }
+
+  /**
    * How many consecutive groups each sub-driver ("stage") calls under
    * {@link VarkaEmitOptions#splitDriver}, or 0 where the driver calls every group itself. Set per
    * build by {@code VarkaLoopEmitter.emit}, from the measured driver of a build before, and 0 for
@@ -1320,12 +1358,13 @@ final class Analysis {
   }
 
   boolean hasScratch() {
-    return !materialized.isEmpty() || !stripPlan().isEmpty();
+    return !materialized.isEmpty() || !stripPlan().isEmpty() || chainPlanes() > 0;
   }
 
   /** What {@code VarkaFusedKernel.scratchBytesPerRow()} returns for this emission. */
   int scratchBytesPerRow() {
-    return (materialized.size() * SCRATCH_VECTORS + stripPlanes()) * (int) lane.byteStride;
+    return (materialized.size() * SCRATCH_VECTORS + stripPlanes() + chainPlanes())
+        * (int) lane.byteStride;
   }
 
   /**
@@ -1564,8 +1603,12 @@ final class Analysis {
       if (VarkaVectorIR.writesBitmaps(root)) {
         continue;
       }
-      WordExpr pure = pureWord.get(root);
-      if (pure == null) {
+      // A cut output is served from the word it had before the cut, over the real inputs: its own
+      // tree's word is over its hidden columns, whose bitmaps are no input of the caller's. One
+      // that was not pure keeps its per-group write (VarkaOutputChain).
+      WordExpr pure = chain.words().containsKey(o) ? chain.words().get(o)
+          : (columns.get(root) & ~userInputBits()) != 0L ? null : pureWord.get(root);
+      if (pure == null || chain.hiddenOutput(o)) {
         continue;
       }
       BitmapPass pass = BitmapPass.of(pure);
@@ -2191,7 +2234,9 @@ final class Analysis {
   /** Whether the kernel reads input column {@code ordinal}, from the analysis's bitset. */
 
   static boolean referenced(Analysis analysis, int ordinal) {
-    return (analysis.referencedColumns >>> ordinal & 1L) != 0;
+    // A chain's hidden column is no input of the caller's: it has no null count to test.
+    return !analysis.chain.hiddenInput(ordinal)
+        && (analysis.referencedColumns >>> ordinal & 1L) != 0;
   }
 
   // ---------------------------------------------------------------------------------------------

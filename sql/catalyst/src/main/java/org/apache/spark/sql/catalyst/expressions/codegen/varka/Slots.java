@@ -860,7 +860,7 @@ final class Slots {
     // only in the regime where the hoist measures as a win (see `VARKA-9.md`): one output, at
     // most HOIST_LITERALS (16) literals. Any wider body inlines them at each use and lets C2
     // rematerialize under register pressure (VARKA-10.md).
-    boolean hoist = mode == BodyMode.LOOP && outputs.size() == 1
+    boolean hoist = mode == BodyMode.LOOP && analysis.userOutputs(outputs.size()) == 1
         && numLiterals <= HOIST_LITERALS;
     s.broadcastSlot = hoist ? new int[driveLiterals] : null;
     if (s.broadcastSlot != null) {

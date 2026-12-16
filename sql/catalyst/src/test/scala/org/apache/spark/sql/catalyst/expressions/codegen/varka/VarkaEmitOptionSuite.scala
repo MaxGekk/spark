@@ -124,6 +124,12 @@ class VarkaEmitOptionSuite extends SparkFunSuite with VarkaTestWatchdog {
     assert(VarkaEmitOption.drawnInGeneral(VarkaEmitOption.named("uncountedMainLoop")))
     assert(VarkaEmitOptions.DEFAULTS.withUncountedMainLoop(true).canonical()
       .endsWith("|uncountedMainLoop)"))
+    // One output over the method budget as a chain of groups (VARKA-776): on by default, the
+    // decline the other value, so its tag shows when the chain is off.
+    assert(reasonOf("chainOutputs") === Reason.REFERENCE)
+    assert(VarkaEmitOption.drawnInGeneral(VarkaEmitOption.named("chainOutputs")))
+    assert(VarkaEmitOptions.DEFAULTS.chainOutputs())
+    assert(VarkaEmitOptions.DEFAULTS.withChainOutputs(false).canonical().endsWith("|noChain)"))
     // The scalar strip of per-lane calls (VARKA-784): the same kind of reference arm.
     assert(reasonOf("stripCalls") === Reason.REFERENCE)
     assert(VarkaEmitOption.drawnInGeneral(VarkaEmitOption.named("stripCalls")))
