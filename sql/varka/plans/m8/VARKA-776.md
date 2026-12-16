@@ -25,8 +25,6 @@ arms are left out. The haversine post (row 782) times that kernel.
 * `fitsBudgets` checks structure (depth, columns, fused nodes) and never bytes. The all-port tree
   was refused there on its depth, 79 over 64, before the byte budget was reached: 774c measured
   9,570 bytes with the cap lifted. Both limits bind, so both are cut (3.3).
-* A kernel has four bodies per group (dense and masked, loop and epilogue); the size loop measures
-  all four and reads the largest.
 * The existing decline tests use integer shapes with guards (`make_date`, `add_months`), which the
   chain leaves declined (3.2); the option `chainOutputs` pins the old form for the rest.
 
