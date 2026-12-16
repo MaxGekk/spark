@@ -1172,8 +1172,9 @@ public final class VarkaMathPortSuite {
       assertEquals(16, VarkaEmitBudget.chainDepthCap(defaults.withMaxChainDepth(16), root));
       // The tree passes the compiler's mirror at the default and fails it at 16.
       assertTrue(VarkaLoopEmitter.fitsBudgets(List.of(root), 1, defaults));
+      // The refusal is the cap's: a chain of pieces under the cap is the option's (VARKA-776).
       assertFalse(VarkaLoopEmitter.fitsBudgets(List.of(root), 1,
-          defaults.withMaxChainDepth(16)));
+          defaults.withMaxChainDepth(16).withChainOutputs(false)));
     }
     // A tree without a port keeps the lane's cap.
     assertEquals(VarkaEmitBudget.MAX_CHAIN_DEPTH, VarkaEmitBudget.chainDepthCap(defaults, X));
@@ -1233,7 +1234,8 @@ public final class VarkaMathPortSuite {
     VarkaVectorIR root = port.exp(X);
     int d = depth(root, new HashMap<>());
     int added = 0;
-    var defaults = VarkaEmitOptions.DEFAULTS;
+    // The cap itself: the form with no chain, which cuts a tree past it into pieces (VARKA-776).
+    var defaults = VarkaEmitOptions.DEFAULTS.withChainOutputs(false);
     // Add one level at a time until the compiler's mirror declines: the stop is the cap.
     while (true) {
       VarkaVectorIR next = VarkaMathPort.add(root, port.lit(1.0));
