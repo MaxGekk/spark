@@ -22,7 +22,7 @@ julianMap	local	VarkaChrono	Year	julianMap()	VarkaChrono.java,VarkaChronoLowerin
 guardDayProducers	global	-	-	guardDayProducers()	Analysis.java	Analysis.collectRefusals() adds the day-producer guard to any date_add/date_sub a calendar node reads.
 validityByWidth	global	-	-	validityByWidth()	Lane.java	Lane.emitLanes() names the validity helper for every kernel's lane count.
 validityOrFirst	global	-	-	validityOrFirst()	VarkaBodyEmitter.java	VarkaBodyEmitter.emitLaneGroup() orders the validity OR of every value root.
-validityByBitmap	global	-	-	validityByBitmap()	Analysis.java,Slots.java	Slots.plan() and Analysis.planBitmapPass() move the validity write of every shape to the driver.
+validityByBitmap	global	-	-	validityByBitmap()	Analysis.java,Slots.java,VarkaOutputChain.java	Slots.plan() and Analysis.planBitmapPass() move the validity write of every shape to the driver; VarkaOutputChain.cut() takes a chain only where the driver serves validity from the bitmap pass.
 checkIntOverflow	global	-	-	checkIntOverflow()	Analysis.java	Analysis.checksIntOverflow() arms the overflow check of every int arithmetic node in an ANSI or TRY shape.
 lanesOverride	global	-	-	lanesOverride()	Lane.java,VarkaMathCompiler.java	Lane.emitLanes() sets the lane count and species of every kernel emitted, not one node's form.
 truncDate	local	VarkaChrono	TruncDate	truncDate()	VarkaChronoLowering.java	VarkaChronoLowering.emitChrono() and prefixReads() choose the TruncDate node's form, and only the chrono compiler builds that node.
@@ -37,7 +37,7 @@ validityByWord	global	-	-	validityByWord()	VarkaBodyEmitter.java	VarkaBodyEmitte
 mulHiDivide	global	-	-	mulHiDivide()	VarkaDivisionLowering.java	VarkaDivisionLowering.takesMulHiDivide() lowers every ConstDivide, whose builders outside the chrono family do not name it.
 narrowHalfSpecies	global	-	-	narrowHalfSpecies()	VarkaBodyEmitter.java	VarkaBodyEmitter.emitNarrowStore() stores every narrow root, and the species choice is shared by all narrow shapes.
 narrowLanes	global	-	-	narrowLanes()	VarkaKernelPlan.java	VarkaKernelPlan.emissionLane() picks the lane and species of every all-narrow kernel.
-methodByteBudget	global	-	-	methodByteBudget()	Analysis.java,VarkaBodyEmitter.java,VarkaLoopEmitter.java	VarkaLoopEmitter.emit(), Analysis.planMaterialized() and VarkaBodyEmitter.emitGroupBody() bound and split every emitted method.
+methodByteBudget	global	-	-	methodByteBudget()	Analysis.java,VarkaBodyEmitter.java,VarkaLoopEmitter.java,VarkaOutputChain.java	VarkaLoopEmitter.emit(), Analysis.planMaterialized() and VarkaBodyEmitter.emitGroupBody() bound and split every emitted method; VarkaOutputChain.cut() cuts only under a byte budget.
 rangeSets	global	-	-	rangeSets()	DeclineSink.java,VarkaConditionCompiler.java	VarkaConditionCompiler.condArm() and DeclineSink lower any disjunction of ranges, in every filter.
 splitConditions	global	-	-	splitConditions()	VarkaExpressionCompiler.java	VarkaExpressionCompiler.predicate() splits any filter predicate no single method can hold.
 groupLocalSlots	global	-	-	groupLocalSlots()	Slots.java	Slots.plan() plans the frame of every group body, not one node's lowering.
