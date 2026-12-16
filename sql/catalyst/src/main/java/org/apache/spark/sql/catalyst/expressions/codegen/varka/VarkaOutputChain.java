@@ -89,7 +89,7 @@ final class VarkaOutputChain {
       Chain chain) {
     VarkaEmitOptions options = analysis.options;
     VarkaVectorIR root = outputs.get(o);
-    if (options.methodByteBudget() == 0 || !options.validityByBitmap() || !options.cse()
+    if (options.methodByteBudget() == 0 || !options.validityByBitmap()
         || chain.links(numInputs) >= MAX_LINKS
         || numInputs >= VarkaEmitBudget.MAX_INPUTS || analysis.narrowGroups() != 1
         || analysis.lanes == 0 || !stridesAsPlane(analysis.lane) || root instanceof Cond
@@ -113,8 +113,10 @@ final class VarkaOutputChain {
     rewritten.add(best);
     Map<Integer, WordExpr> words = new HashMap<>(chain.words());
     boolean first = chain == Chain.NONE;
-    if (!words.containsKey(o) && !(!first && chain.hiddenOutput(o))
-        && analysis.pureWord.get(root) != null) {
+    // The word an output has before its first cut: once its tree holds a hidden column, its word
+    // is over an ordinal the caller passes no bitmap for.
+    boolean uncut = (analysis.columns.get(root) & ~analysis.userInputBits()) == 0L;
+    if (uncut && !(!first && chain.hiddenOutput(o)) && analysis.pureWord.get(root) != null) {
       words.put(o, analysis.pureWord.get(root));
     }
     return Optional.of(new Cut(List.copyOf(rewritten), numInputs + 1,
@@ -140,6 +142,7 @@ final class VarkaOutputChain {
     for (VarkaVectorIR node : tree) {
       Lane lane = Lane.of(node.laneType());
       if (node == root || node instanceof Cond || VarkaVectorIR.childrenOf(node).length == 0
+          || changesLane(node)
           || !stridesAsPlane(lane) || !analysis.sameCount(lane)
           || VarkaEmitBudget.weightOf(node) <= 0) {
         continue;
@@ -151,6 +154,18 @@ final class VarkaOutputChain {
       }
     }
     return best;
+  }
+
+  /**
+   * Whether {@code node} reads its operand at another lane: a reinterpretation, a conversion or a
+   * widening or narrowing. A hidden output of one stores a vector C2 did not keep out of the heap
+   * (the haversine kernel cut at a reinterpretation boxed a vector a lane group in every piece),
+   * so such a node is passed over for the node below or above it.
+   */
+  private static boolean changesLane(VarkaVectorIR node) {
+    return node instanceof VarkaVectorIR.ReinterpretLane
+        || node instanceof VarkaVectorIR.ConvertLane || node instanceof VarkaVectorIR.WidenLane
+        || node instanceof VarkaVectorIR.NarrowLane;
   }
 
   /** The weight of {@code from}'s tree, with {@code leaf} a leaf if it is given. */
