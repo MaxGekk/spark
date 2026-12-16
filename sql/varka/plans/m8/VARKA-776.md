@@ -137,28 +137,9 @@ the haversine arms and the outcome. Neither is over 1,000 counted lines.
 
 ## 9. Outcome
 
-*16 December 2026, the laptop (a Ryzen AI 9 HX PRO 370, 512-bit species); not measurements.* Parts
-776a and 776b are built. The design differs from 3.1 as first written in three places, each found
-by running it: the validity word crosses as a plane of the scratch (a constant or a word rebuilt
-from input words would not do for a tree whose word is computed, as the `atan2` port's is); the
-depth cap binds before the byte limit for the haversine kernel (79 levels over 64), so 776b cuts
-by height; and a node that changes its operand's lane is never the cut (a cut at a reinterpretation
-boxed a vector in every piece, a cut one node away did not).
-
-The haversine kernel with all five ports emits as three groups: masked loops of 4,662, 3,497 and
-6,076 bytes at 256 bits and 5,098, 3,822 and 6,182 at 512 (dense 2,849 to 4,239; epilogues a little
-more), every method under 8,000. Each piece carries 311 to 471 Vector API call sites, over C1's
-93, so C1 refuses every piece and each runs interpreted until C2 compiles it, as the kernel with
-the `atan2` call does (`-XX:+PrintCompilation`). Its bits equal vanilla Spark's on 33,696 rows of
-random, special and null inputs at lengths 1 to 4,099 (three NaN-payload rows differ, as they do
-without the chain), and on all 8,192 rows of the benchmark's classes. After C2 a warmed 4,096-row
-batch allocates 0 bytes in the dense loops, at 512 bits and under `-XX:UseAVX=2
--XX:MaxVectorSize=32`; the masked loops allocate 1.7 KB a batch (1.8 KB at AVX2), about 0.6 KB a
-method call, as the unchained kernel's one method does, under the sampler's allowance. A 256-bit
-species on an AVX-512 host boxes in the masked loops with or without the chain (3.2 MB against
-9.5 MB over 64 batches): left, it is that arm's, not the chain's.
-
-Predictions of 6.1: 1 holds (three pieces). 2 holds for the bits and the dense loops, and the
-masked loops are not 0 but are the single method's per-call cost. 3 is unscored: no run on a quiet
-machine or the EPYC exists, and the one timing taken (50 to 58 ns a row, while the machine was
-loaded and before the lane-change fix) was of a kernel that boxed.
+*16 December 2026.* Part 776a is built: `VarkaOutputChain` cuts a single output over the byte budget at
+one node, the pieces are groups whose crossing values and validity bits are planes of the scratch,
+and `VarkaOutputChainSuite` holds the answers, the budgets and the allocation. Two things differ
+from 3.1 as first written: the validity word crosses as a plane (a word that is a constant, or one
+rebuilt from input words, would not do for a tree whose word is computed), and a node that changes
+its operand's lane is never the cut. Part 776b, the depth cut, is stacked on it.
