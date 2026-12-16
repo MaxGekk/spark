@@ -522,7 +522,7 @@ public final class VarkaPowPortSuite {
     // The budgets' mirror needs a baked lane count, which portBase pins.
     assertTrue(VarkaLoopEmitter.fitsBudgets(List.of(root), 2, portBase()));
     assertFalse(VarkaLoopEmitter.fitsBudgets(List.of(root), 2,
-        portBase().withMaxChainDepth(64)));
+        portBase().withMaxChainDepth(64).withChainOutputs(false)));
   }
 
   // -------------------------------------------------------------------------------------------
