@@ -47,7 +47,9 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Ove
  * the single method's under a budget that holds it and the scalar reference's, bit for bit with
  * its validity, on the dense loop, the masked loop and the epilogue, at lengths on both sides of
  * every lane count and with nulls in either column or in all rows; the decline stays where the
- * option is off or the tree holds a guard; and a warmed batch allocates nothing.
+ * option is off or the tree holds a guard. The allocation is that of
+ * {@link VarkaOutputChainAllocationSuite}, in a JVM of its own: after these widths the JIT's
+ * profiles of the Vector API are mixed.
  */
 @VarkaSuite(ownJvm = true)
 public final class VarkaOutputChainSuite {
@@ -56,7 +58,7 @@ public final class VarkaOutputChainSuite {
   private static final ColumnRef Y = new ColumnRef(1, LaneType.DOUBLE);
 
   /** The small budget the body is over in one method, and the one that holds it whole. */
-  private static final int SMALL = 900;
+  static final int SMALL = 900;
   private static final int WHOLE = VarkaEmitBudget.HUGE_METHOD_LIMIT;
 
   private static final int[] LENGTHS =
@@ -67,7 +69,7 @@ public final class VarkaOutputChainSuite {
       List.of(i -> false, i -> i % 5 == 3, i -> true);
 
   /** {@code v} after {@code levels} of {@code sqrt(v * v + c * c)}, {@code c} alternating. */
-  private static VarkaVectorIR body(int levels) {
+  static VarkaVectorIR body(int levels) {
     VarkaVectorIR v = X;
     for (int k = 0; k < levels; k++) {
       VarkaVectorIR c = k % 2 == 0 ? Y : X;
@@ -101,7 +103,7 @@ public final class VarkaOutputChainSuite {
         .methodByteBudget(budget).maxChainDepth(1024).build();
   }
 
-  private static Emitted emit(List<VarkaVectorIR> roots, int lanes, int budget) {
+  static Emitted emit(List<VarkaVectorIR> roots, int lanes, int budget) {
     return VarkaEmitterFixtures.emit(roots, 2, 0, options(lanes, budget));
   }
 
@@ -116,7 +118,7 @@ public final class VarkaOutputChainSuite {
   }
 
   /** Two columns of {@code length} rows, nulls where {@code isNull}, and the outputs to fill. */
-  private record Batch(long[] src, long[] srcValidity, int[] nulls, Output[] outputs, int length) {
+  record Batch(long[] src, long[] srcValidity, int[] nulls, Output[] outputs, int length) {
     static Batch of(Arena arena, int outs, int length, IntPredicate isNull) {
       Col[] cols = new Col[2];
       for (int c = 0; c < 2; c++) {
@@ -265,37 +267,6 @@ public final class VarkaOutputChainSuite {
     try {
       assertEquals(0, loaded.kernel().scratchBytesPerRow());
       assertEquals(1, loops(fits), methods(fits).toString());
-    } finally {
-      loaded.loader().release();
-    }
-  }
-
-  @Test
-  @DisplayName("a warmed batch of a chain allocates nothing")
-  void aWarmedChainAllocatesNothing() {
-    Emitted chained = emit(List.of(body(60)), 4, SMALL);
-    var loaded = VarkaEmitterFixtures.load(chained);
-    int rows = 4096;
-    int batches = 64;
-    try (Arena arena = Arena.ofConfined()) {
-      Batch b = Batch.of(arena, 1, rows, i -> i % 7 == 3);
-      // The pieces are compiled when the kernel stops allocating: C2 takes some seconds a piece,
-      // and a loaded machine more, so the warm-up is rounds of a few batches under a deadline.
-      long allocated = Long.MAX_VALUE;
-      long deadline = System.nanoTime() + 180_000_000_000L;
-      for (int round = 0; round < 80 && System.nanoTime() < deadline
-          && VarkaAllocationSampler.suspect(allocated, rows * batches); round++) {
-        for (int k = 0; k < 2500; k++) {
-          b.run(loaded.kernel());
-        }
-        long before = VarkaAllocationSampler.allocatedBytes();
-        for (int k = 0; k < batches; k++) {
-          b.run(loaded.kernel());
-        }
-        allocated = VarkaAllocationSampler.allocatedBytes() - before;
-      }
-      assertFalse(VarkaAllocationSampler.suspect(allocated, rows * batches),
-          allocated + " bytes over " + batches + " batches of " + rows + " rows");
     } finally {
       loaded.loader().release();
     }
