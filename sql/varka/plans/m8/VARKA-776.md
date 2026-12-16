@@ -86,23 +86,11 @@ what it was.
 A kernel whose groups fit (no hidden output, no scratch, the same bytes and shape hash); the
 drivers, the stages and the status OR; the all-null shortcut, which reads real columns alone (a
 hidden column is never dead); the cost model, which a chain emission leaves off (its predictions
-index the outputs in order).
+index the outputs in order). The price of a chain is a store and a load of each crossing vector a
+lane group, 8 bytes a row a plane, in L1 for a 4,096-row batch; what it buys is a JIT budget per
+piece, and fewer vectors live in each.
 
-### 3.5 Costs
-
-Register pressure falls, since each piece keeps fewer vectors live; the price is a store and a load
-of each crossing vector per lane group, 8 bytes a row a plane, in L1 for a 4,096-row batch (32 KiB a
-plane), and a validity word write and read in the masked body. Inlining limits are per method, so
-each piece starts with the JIT's budget whole, which is the point.
-
-## 4. Files
-
-`VarkaOutputChain.java` (the cut), `VarkaLoopEmitter.java` (the size loop and the depth cut),
-`Analysis.java`, `Slots.java`, `VarkaBodyEmitter.java` (the planes, the hidden columns and outputs),
-`VarkaEmitOptions.java`, `VarkaEmitOption.java` (`chainOutputs`), `VarkaOutputChainSuite.java`,
-`VarkaHaversineBenchmark.java` (the arms).
-
-## 5. Tests
+## 4. Tests
 
 `VarkaOutputChainSuite`: a synthetic body of `sqrt(v * v + c * c)` levels over a small
 `methodByteBudget` at 2, 4 and 8 lanes, each piece under it and every answer the single method's
@@ -113,9 +101,9 @@ three budgets in more than two pieces beside a real output; the decline kept und
 allocation in a warmed batch. The emitted-bytes and budget suites and the option suites run with
 the option; the coverage and fuzz suites draw it.
 
-## 6. The measurement
+## 5. The measurement
 
-### 6.1 Predictions, registered before the run
+### 5.1 Predictions, registered before the run
 
 1. The haversine all-port kernel emits as two or three pieces, every method under 8,000 bytes.
 2. It is bit-identical to Spark on every class of `VarkaHaversineBenchmark` and allocates 0 bytes a
@@ -123,19 +111,19 @@ the option; the coverage and fuzz suites draw it.
 3. The all-port arm runs in 24 to 40 ns a row at 256 bits on the EPYC 7763 (row 774's prediction);
    the planes cost under 1 ns. Unscored until a committed run exists.
 
-## 7. Risks
+## 6. Risks
 
 1. A hidden column's word read where the liveness pass missed a reader: a build failure
    (`assertWordsLive`), not a wrong answer.
 2. A piece C2 compiles worse than the whole: the arms measure it.
 3. The scratch holds, in order, the prefixes', the strip's and the chain's planes.
 
-## 8. Sequencing
+## 7. Sequencing
 
 Part 776a: the plan, the option, the byte cut and its suite. Part 776b, stacked on it: the depth cut,
 the haversine arms and the outcome. Neither is over 1,000 counted lines.
 
-## 9. Outcome
+## 8. Outcome
 
 *16 December 2026.* Part 776a is built: `VarkaOutputChain` cuts a single output over the byte budget at
 one node, the pieces are groups whose crossing values and validity bits are planes of the scratch,
