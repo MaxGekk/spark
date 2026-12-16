@@ -8945,7 +8945,7 @@
     "operands" : [ "Cosh:double" ],
     "switches" : [ "spark.sql.codegen.varka.family.math.enabled" ],
     "domain" : "",
-    "note" : "exact: a per-lane Math.cosh call, as Spark's code makes; under mathPortCosh, e_cosh.c's sequence as IR nodes, the same bits on JDK 25",
+    "note" : "exact: a per-lane Math.cosh call, as Spark's code makes; under mathPortCosh, e_cosh.c's sequence as IR nodes, the same bits on JDK 25; under mathPortDispatch, its body below o_threshold's word with Math.cosh finishing only the other lanes",
     "verified" : "differential",
     "math_form" : "exact: per-lane Math call; port arm: fdlibm emitted as IR"
   }, {

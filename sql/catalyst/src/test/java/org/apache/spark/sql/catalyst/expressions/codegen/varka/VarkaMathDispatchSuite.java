@@ -44,10 +44,12 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Mat
 
 /**
  * {@code sinh}'s shape dispatch (VARKA-760): {@link VarkaMathPort#sinhDispatched}, the ordinary
- * body in every lane and {@code Math.sinh}'s call over the lanes with {@code |x| >= 22}, emitted
- * as a kernel over one {@code DOUBLE} column, against {@code StrictMath.sinh} (Spark's call) and
- * against the kernel of today's blended port, bit for bit over every class of input the benchmark
- * measures. Its option and its compiler gate are {@code VarkaMathCompilerSuite}'s.
+ * body in every lane and {@code Math.sinh}'s call over the lanes with {@code |x| >= 22}, and
+ * {@code cosh}'s (VARKA-761): {@link VarkaMathPort#coshDispatched}, its body in every lane and
+ * {@code Math.cosh}'s call over the lanes from o_threshold's word up. Each is emitted as a kernel
+ * over one {@code DOUBLE} column, against {@code StrictMath} (Spark's call) and against the kernel
+ * of today's blended port, bit for bit over every class of input the benchmark measures. Their
+ * option and compiler gate are {@code VarkaMathCompilerSuite}'s.
  */
 @VarkaSuite(ownJvm = true)
 public final class VarkaMathDispatchSuite {
@@ -59,19 +61,37 @@ public final class VarkaMathDispatchSuite {
   /** A port's root with its literal table. */
   private record Built(VarkaVectorIR root, long[] lits) {}
 
-  private static Built dispatched() {
+  /** The two functions that have a dispatched form. */
+  private static final List<MathFn> FNS = List.of(MathFn.SINH, MathFn.COSH);
+
+  private static Built dispatched(MathFn fn) {
     var table = new VarkaMathPort.Table();
-    return new Built(new VarkaMathPort(table).sinhDispatched(X), table.values());
+    var port = new VarkaMathPort(table);
+    return new Built(fn == MathFn.COSH ? port.coshDispatched(X) : port.sinhDispatched(X),
+        table.values());
   }
 
-  private static Built cosh() {
+  private static Built blended(MathFn fn) {
     var table = new VarkaMathPort.Table();
-    return new Built(new VarkaMathPort(table).cosh(X), table.values());
+    var port = new VarkaMathPort(table);
+    return new Built(fn == MathFn.COSH ? port.cosh(X) : port.sinh(X), table.values());
   }
 
-  private static Built blended() {
-    var table = new VarkaMathPort.Table();
-    return new Built(new VarkaMathPort(table).sinh(X), table.values());
+  /** {@code StrictMath}'s answer, Spark's call, for {@code fn}. */
+  private static double strict(MathFn fn, double x) {
+    return fn == MathFn.COSH ? StrictMath.cosh(x) : StrictMath.sinh(x);
+  }
+
+  private static String name(MathFn fn) {
+    return fn.name().toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * The smallest size that takes the call: {@code |x| >= 22} for {@code sinh}, and for
+   * {@code cosh} o_threshold, 709.78, so 710 and up.
+   */
+  private static double rareFrom(MathFn fn) {
+    return fn == MathFn.COSH ? 710.0 : 22.0;
   }
 
   /**
@@ -128,9 +148,9 @@ public final class VarkaMathDispatchSuite {
 
   /** An input class: the benchmark's three, and the ones that stress the dispatch's edges. */
   private enum Shape {
-    /** {@code x} in {@code [-10, 10)}: no lane takes the call. */
+    /** {@code x} in {@code [-10, 10)}: no lane takes the call (cosh's small range is in it). */
     ORDINARY,
-    /** One row in 64 is special (infinite, NaN or past 22 in size), the rest ordinary. */
+    /** One row in 64 is special (infinite, NaN or past the call's threshold), the rest not. */
     ONE_IN_64,
     /** Every row is special: every lane takes the call. */
     EVERY_ROW_SPECIAL,
@@ -139,38 +159,42 @@ public final class VarkaMathDispatchSuite {
     /** Every bit pattern, uniform. */
     ANY_BITS;
 
-    long draw(SplittableRandom rnd) {
+    long draw(SplittableRandom rnd, MathFn fn) {
       return switch (this) {
         case ORDINARY -> Double.doubleToRawLongBits(rnd.nextDouble(-10.0, 10.0));
-        case ONE_IN_64 -> rnd.nextInt(64) == 0 ? special(rnd)
+        case ONE_IN_64 -> rnd.nextInt(64) == 0 ? special(rnd, fn)
             : Double.doubleToRawLongBits(rnd.nextDouble(-10.0, 10.0));
-        case EVERY_ROW_SPECIAL -> special(rnd);
+        case EVERY_ROW_SPECIAL -> special(rnd, fn);
         case TINY -> Double.doubleToRawLongBits(
             Math.scalb(rnd.nextDouble(-1.0, 1.0), -rnd.nextInt(1, 1075)));
         case ANY_BITS -> rnd.nextLong();
       };
     }
 
-    private static long special(SplittableRandom rnd) {
+    private static long special(SplittableRandom rnd, MathFn fn) {
+      double from = rareFrom(fn);
       return switch (rnd.nextInt(5)) {
         case 0 -> Double.doubleToRawLongBits(Double.POSITIVE_INFINITY);
         case 1 -> Double.doubleToRawLongBits(Double.NEGATIVE_INFINITY);
         case 2 -> Double.doubleToRawLongBits(Double.NaN) | (rnd.nextLong() & 0x7_ffff_ffff_ffffL)
             | (rnd.nextBoolean() ? Long.MIN_VALUE : 0L);
         case 3 -> Double.doubleToRawLongBits(
-            (rnd.nextBoolean() ? 1.0 : -1.0) * rnd.nextDouble(22.0, 800.0));
+            (rnd.nextBoolean() ? 1.0 : -1.0) * rnd.nextDouble(from, 800.0));
         default -> Double.doubleToRawLongBits(
             (rnd.nextBoolean() ? 1.0 : -1.0) * rnd.nextDouble(800.0, Double.MAX_VALUE));
       };
     }
   }
 
-  /** The words at and around the dispatch's thresholds: 22, 2^-28, zero, the infinities, NaN. */
+  /**
+   * The words at and around the dispatches' thresholds: sinh's 22 and 2^-28, cosh's 0.5*ln2,
+   * 2^-54, 2^-55 and o_threshold, zero, the infinities, NaN.
+   */
   private static long[] boundaries() {
     var list = new ArrayList<Long>();
     double[] centers = {22.0, 1.0, Math.nextDown(1.0), 0x1p-28, Math.nextDown(0x1p-28), 0.0,
-        710.4758600739439, 709.0, Double.MIN_NORMAL, Double.MIN_VALUE, Double.MAX_VALUE,
-        Double.POSITIVE_INFINITY};
+        710.4758600739439, 709.0, 709.782712893384, 0.34657359027997264, 0x1p-54, 0x1p-55,
+        Double.MIN_NORMAL, Double.MIN_VALUE, Double.MAX_VALUE, Double.POSITIVE_INFINITY};
     for (double c : centers) {
       long bits = Double.doubleToRawLongBits(c);
       for (long d = -3; d <= 3; d++) {
@@ -209,18 +233,19 @@ public final class VarkaMathDispatchSuite {
   }
 
   /**
-   * The mismatches of the dispatched kernel against {@code StrictMath.sinh} and against the
+   * The mismatches of the dispatched kernel against {@code StrictMath}'s {@code fn} and against the
    * blended kernel over {@code xs}, with a null every {@code nullEvery} rows when it is above
    * zero; the first few are listed.
    */
-  private static int mismatches(String where, long[] xs, int nullEvery, List<String> firstFew) {
+  private static int mismatches(MathFn fn, String where, long[] xs, int nullEvery,
+      List<String> firstFew) {
     long[] fast = new long[xs.length];
     long[] blend = new long[xs.length];
     boolean[] fastValid = new boolean[xs.length];
     boolean[] blendValid = new boolean[xs.length];
     IntPredicate isNull = i -> nullEvery > 0 && i % nullEvery == 3;
-    try (Kernel dispatch = new Kernel(dispatched(), portBase());
-        Kernel blended = new Kernel(blended(), portBase())) {
+    try (Kernel dispatch = new Kernel(dispatched(fn), portBase());
+        Kernel blended = new Kernel(blended(fn), portBase())) {
       runAll(dispatch, xs, fast, isNull, fastValid);
       runAll(blended, xs, blend, isNull, blendValid);
     }
@@ -233,7 +258,7 @@ public final class VarkaMathDispatchSuite {
         ok = !fastValid[i] && !blendValid[i];
         why = "a null row answered valid";
       } else {
-        long strict = Double.doubleToRawLongBits(StrictMath.sinh(Double.longBitsToDouble(xs[i])));
+        long strict = Double.doubleToRawLongBits(strict(fn, Double.longBitsToDouble(xs[i])));
         ok = fastValid[i] && fast[i] == strict && fast[i] == blend[i];
         why = "StrictMath " + hex(strict) + ", blended " + hex(blend[i]) + ", dispatched "
             + hex(fast[i]);
@@ -241,7 +266,7 @@ public final class VarkaMathDispatchSuite {
       if (!ok) {
         bad++;
         if (firstFew.size() < 5) {
-          firstFew.add(where + ": sinh(" + hex(xs[i]) + "): " + why);
+          firstFew.add(where + ": " + name(fn) + "(" + hex(xs[i]) + "): " + why);
         }
       }
     }
@@ -249,45 +274,51 @@ public final class VarkaMathDispatchSuite {
   }
 
   @Test
-  @DisplayName("the dispatched sinh kernel answers StrictMath's bits, and the blended port's, on "
-      + "every input class")
+  @DisplayName("the dispatched sinh and cosh kernels answer StrictMath's bits, and the blended "
+      + "port's, on every input class")
   void answersEveryClassBitForBit() {
-    assumeTrue(VarkaMathPort.answersSparksCall(MathFn.SINH), "sinh's port is not exact here");
     assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
     var firstFew = new ArrayList<String>();
     int bad = 0;
-    var rnd = new SplittableRandom(0x760aL);
-    for (Shape shape : Shape.values()) {
-      long[] xs = new long[BATCH * 64];
-      for (int i = 0; i < xs.length; i++) {
-        xs[i] = shape.draw(rnd);
+    for (MathFn fn : FNS) {
+      assumeTrue(VarkaMathPort.answersSparksCall(fn), name(fn) + "'s port is not exact here");
+      var rnd = new SplittableRandom(0x760aL);
+      for (Shape shape : Shape.values()) {
+        long[] xs = new long[BATCH * 64];
+        for (int i = 0; i < xs.length; i++) {
+          xs[i] = shape.draw(rnd, fn);
+        }
+        bad += mismatches(fn, name(fn) + " " + shape.name(), xs, 0, firstFew);
       }
-      bad += mismatches(shape.name(), xs, 0, firstFew);
     }
     assertEquals(0, bad, "mismatches: " + firstFew);
   }
 
   @Test
-  @DisplayName("the dispatched sinh kernel is exact at the thresholds and under null rows")
+  @DisplayName("the dispatched sinh and cosh kernels are exact at the thresholds and under null "
+      + "rows")
   void answersTheBoundariesAndNulls() {
-    assumeTrue(VarkaMathPort.answersSparksCall(MathFn.SINH), "sinh's port is not exact here");
     assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
     var firstFew = new ArrayList<String>();
-    long[] edges = boundaries();
-    // The thresholds, repeated until a batch holds them in every lane position.
-    long[] xs = new long[edges.length * 16];
-    for (int i = 0; i < xs.length; i++) {
-      xs[i] = edges[(i + i / edges.length) % edges.length];
+    int bad = 0;
+    for (MathFn fn : FNS) {
+      assumeTrue(VarkaMathPort.answersSparksCall(fn), name(fn) + "'s port is not exact here");
+      long[] edges = boundaries();
+      // The thresholds, repeated until a batch holds them in every lane position.
+      long[] xs = new long[edges.length * 16];
+      for (int i = 0; i < xs.length; i++) {
+        xs[i] = edges[(i + i / edges.length) % edges.length];
+      }
+      bad += mismatches(fn, name(fn) + " boundaries", xs, 0, firstFew);
+      // A null row beside special and ordinary rows: null stays null, and no lane's call or body
+      // reads the poison a null lane holds.
+      long[] mixed = new long[BATCH * 8];
+      var rnd = new SplittableRandom(0x760bL);
+      for (int i = 0; i < mixed.length; i++) {
+        mixed[i] = Shape.ONE_IN_64.draw(rnd, fn);
+      }
+      bad += mismatches(fn, name(fn) + " nulls", mixed, 5, firstFew);
     }
-    int bad = mismatches("boundaries", xs, 0, firstFew);
-    // A null row beside special and ordinary rows: null stays null, and no lane's call or body
-    // reads the poison a null lane holds.
-    long[] mixed = new long[BATCH * 8];
-    var rnd = new SplittableRandom(0x760bL);
-    for (int i = 0; i < mixed.length; i++) {
-      mixed[i] = Shape.ONE_IN_64.draw(rnd);
-    }
-    bad += mismatches("nulls", mixed, 5, firstFew);
     assertEquals(0, bad, "mismatches: " + firstFew);
   }
 
@@ -309,48 +340,54 @@ public final class VarkaMathDispatchSuite {
   }
 
   @Test
-  @DisplayName("the dispatched sinh is a finish of the ordinary body over the one operand, with "
-      + "no overflow path under it")
+  @DisplayName("the dispatched sinh and cosh are a finish of the ordinary body over the one "
+      + "operand, with no overflow path under it")
   void rootIsTheFinish() {
-    VarkaVectorIR root = dispatched().root();
-    assertTrue(root instanceof MathFinish f && f.fn() == MathFn.SINH && f.left().equals(X)
-        && f.right().equals(X), "not a one-operand finish: " + root);
-    // The blended port's exp, the window and the overflow blends are not in the body: the one
-    // call is the finish's, and no MathUnary is below it.
-    assertTrue(!holdsCall(root), "a call below the finish");
-    assertTrue(VarkaLoopEmitter.fitsBudgets(List.of(root), 1, portBase()),
-        "the dispatched sinh does not fit the budgets");
+    for (MathFn fn : FNS) {
+      VarkaVectorIR root = dispatched(fn).root();
+      assertTrue(root instanceof MathFinish f && f.fn() == fn && f.left().equals(X)
+          && f.right().equals(X), "not a one-operand finish: " + root);
+      // The blended port's exp operand blend, the window and the overflow blends are not in the
+      // body: the one call is the finish's, and no MathUnary is below it.
+      assertTrue(!holdsCall(root), name(fn) + ": a call below the finish");
+      assertTrue(VarkaLoopEmitter.fitsBudgets(List.of(root), 1, portBase()),
+          "the dispatched " + name(fn) + " does not fit the budgets");
+    }
   }
 
   @Test
   @DisplayName("a finish of a one-operand call holds its operand twice, takes only a call, and "
       + "keeps the port's chain cap")
   void oneOperandFinishInvariants() {
-    VarkaVectorIR finish = dispatched().root();
     var other = new ColumnRef(1, LaneType.DOUBLE);
-    MathFinish f = (MathFinish) finish;
-    assertThrows(RuntimeException.class,
-        () -> new MathFinish(MathFn.SINH, f.rare(), f.vector(), X, other));
-    assertThrows(RuntimeException.class,
-        () -> MathFinish.unary(MathFn.SQRT, f.rare(), f.vector(), X));
-    // The binary finish's 128-level cap is pow's alone: sinh's tree keeps the port cap.
-    assertEquals(VarkaEmitBudget.PORT_MAX_CHAIN_DEPTH,
-        VarkaEmitBudget.chainDepthCap(portBase(), finish));
-    // Rebuilding a node over its own children is the node, the operand still held twice.
-    assertEquals(finish, VarkaVectorIR.withChildren(finish, VarkaVectorIR.childrenOf(finish)));
+    for (MathFn fn : FNS) {
+      VarkaVectorIR finish = dispatched(fn).root();
+      MathFinish f = (MathFinish) finish;
+      assertThrows(RuntimeException.class,
+          () -> new MathFinish(fn, f.rare(), f.vector(), X, other));
+      assertThrows(RuntimeException.class,
+          () -> MathFinish.unary(MathFn.SQRT, f.rare(), f.vector(), X));
+      // The binary finish's 128-level cap is pow's alone: a one-operand tree keeps the port cap.
+      assertEquals(VarkaEmitBudget.PORT_MAX_CHAIN_DEPTH,
+          VarkaEmitBudget.chainDepthCap(portBase(), finish));
+      // Rebuilding a node over its own children is the node, the operand still held twice.
+      assertEquals(finish, VarkaVectorIR.withChildren(finish, VarkaVectorIR.childrenOf(finish)));
+    }
   }
 
   @Test
-  @DisplayName("every method of the dispatched sinh kernel stays under the method byte budget "
-      + "HotSpot compiles")
+  @DisplayName("every method of the dispatched sinh and cosh kernels stays under the method "
+      + "byte budget HotSpot compiles")
   void everyMethodFitsTheHugeMethodLimit() {
     assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
-    Built built = dispatched();
-    byte[] bytes = VarkaEmitterFixtures.emit(List.of(built.root()), 1, built.lits().length,
-        portBase()).bytes();
-    var largest = VarkaEmittedClass.measure(bytes).largestMethod();
-    assertTrue(largest.getValue() < VarkaEmitBudget.HUGE_METHOD_LIMIT,
-        largest.getKey() + " is " + largest.getValue() + " bytes");
+    for (MathFn fn : FNS) {
+      Built built = dispatched(fn);
+      byte[] bytes = VarkaEmitterFixtures.emit(List.of(built.root()), 1, built.lits().length,
+          portBase()).bytes();
+      var largest = VarkaEmittedClass.measure(bytes).largestMethod();
+      assertTrue(largest.getValue() < VarkaEmitBudget.HUGE_METHOD_LIMIT,
+          name(fn) + ": " + largest.getKey() + " is " + largest.getValue() + " bytes");
+    }
   }
 
   // -------------------------------------------------------------------------------------------
@@ -361,11 +398,12 @@ public final class VarkaMathDispatchSuite {
    * The bytes a warmed kernel allocates a row over {@code shape}, the smallest of a few windows,
    * or -1 where the sampler is unavailable.
    */
-  private static double allocatedPerRow(Built built, Shape shape) {
-    return allocatedPerRow(built, shape, portBase());
+  private static double allocatedPerRow(MathFn fn, Built built, Shape shape) {
+    return allocatedPerRow(fn, built, shape, portBase());
   }
 
-  private static double allocatedPerRow(Built built, Shape shape, VarkaEmitOptions options) {
+  private static double allocatedPerRow(MathFn fn, Built built, Shape shape,
+      VarkaEmitOptions options) {
     var loaded = VarkaEmitterFixtures.load(VarkaEmitterFixtures.emit(
         List.of(built.root()), 1, built.lits().length, options));
     try (Arena arena = Arena.ofConfined()) {
@@ -373,7 +411,7 @@ public final class VarkaMathDispatchSuite {
       var rnd = new SplittableRandom(0x760cL);
       long[] xs = new long[rows];
       for (int i = 0; i < rows; i++) {
-        xs[i] = shape.draw(rnd);
+        xs[i] = shape.draw(rnd, fn);
       }
       IntToLongFunction value = i -> xs[i];
       Col col = VarkaEmitterFixtures.makeLongInput(arena, rows, i -> false, value, false);
@@ -411,11 +449,12 @@ public final class VarkaMathDispatchSuite {
   }
 
   @Test
-  @DisplayName("a warmed dispatched sinh kernel allocates nothing a batch, on ordinary rows and "
-      + "on rows with a call")
+  @DisplayName("a warmed dispatched sinh and cosh kernel allocates nothing a batch, on ordinary "
+      + "rows and on rows with a call")
   void allocatesNothing() {
     assumeTrue(VarkaAllocationSampler.supported(), "thread allocation accounting unavailable");
     assumeTrue(VarkaMathPort.answersSparksCall(MathFn.SINH), "sinh's port is not exact here");
+    assumeTrue(VarkaMathPort.answersSparksCall(MathFn.COSH), "cosh's port is not exact here");
     assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
     assumeTrue(VarkaMatrixRuns.BASE.lanesOverride() == 0, "a lane count other than the host's");
     // The body's reduction is a D2L, which the Vector API runs as its Java loop and boxes where
@@ -428,8 +467,10 @@ public final class VarkaMathDispatchSuite {
         "no D2L instruction: the compiler keeps the call");
     assumeTrue(!VarkaKernelPlan.twoLaneMasksFallBack(VarkaHostIsa.host()),
         "the compiler keeps the call where 64-bit masks fall back");
-    for (Shape shape : new Shape[] {Shape.ORDINARY, Shape.ONE_IN_64, Shape.EVERY_ROW_SPECIAL}) {
-      allocatedPerRow(dispatched(), shape);
+    for (MathFn fn : FNS) {
+      for (Shape shape : new Shape[] {Shape.ORDINARY, Shape.ONE_IN_64, Shape.EVERY_ROW_SPECIAL}) {
+        allocatedPerRow(fn, dispatched(fn), shape);
+      }
     }
   }
 
@@ -447,7 +488,7 @@ public final class VarkaMathDispatchSuite {
     VarkaEmitOptions options = VarkaHostIsa.conversionsFallBack()
         ? portBase().withUseAVX(2) : portBase();
     for (Shape shape : new Shape[] {Shape.ORDINARY, Shape.ONE_IN_64}) {
-      allocatedPerRow(cosh(), shape, options);
+      allocatedPerRow(MathFn.COSH, blended(MathFn.COSH), shape, options);
     }
   }
 }

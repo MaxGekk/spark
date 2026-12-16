@@ -1495,8 +1495,7 @@ public final class VarkaMathPort {
     // and fabs(x) is never negative, while hx < 0x3fd62e43 here. So t is the tiny form where
     // |x| < 2^-54 and the unreduced lines of line 189 elsewhere (expm1Unreduced, VARKA-761): the
     // reduction (a D2L, a multiply and a long shift) is computed for no lane that reads t.
-    VarkaVectorIR t = blend(hiBelow(absBits, HX_TINY_EXPM1), expm1Tiny(ax),
-        expm1Unreduced(ax));
+    VarkaVectorIR t = coshSmallT(absBits, ax);
     VarkaVectorIR w1 = add(lit(ONE), t);
     Cond small = hiBelow(absBits, smallWord);
     // Lines 70-84: one exp, over |x| below o_threshold's word and half*|x| from it (L24 b).
@@ -1516,6 +1515,50 @@ public final class VarkaMathPort {
     r = blend(small, blend(hiBelow(absBits, HX_TINY_55), w1, add(lit(ONE), q)), r);
     // Line 59: x*x for a non-finite x.
     return blend(hiAtLeast(absBits, HX_NON_FINITE), mul(x, x), r);
+  }
+
+  /**
+   * Line 63's {@code t = expm1(fabs(x))} of e_cosh.c, which {@link #cosh} and
+   * {@link #coshDispatched} share: expm1's tiny return (lines 177-179) below {@code 2^-54}, and
+   * {@link #expm1Unreduced} elsewhere. It is read only where {@code |x| < 0.5*ln2}.
+   */
+  private VarkaVectorIR coshSmallT(VarkaVectorIR absBits, VarkaVectorIR ax) {
+    return blend(hiBelow(absBits, HX_TINY_EXPM1), expm1Tiny(ax), expm1Unreduced(ax));
+  }
+
+  /**
+   * {@code StrictMath.cosh(x)} in every lane of the double node {@code x}, bit for bit, as a shape
+   * dispatch (VARKA-761, after {@link #sinhDispatched}), vfdlibm's {@code Cosh} slice arm: the
+   * body of e_cosh.c lines 62-72 and 76 in every lane, with no operand blend for the exp, no
+   * overflow window and no non-finite path, and {@code Math.cosh}'s call over the lanes from
+   * o_threshold's word up ({@code |x|}'s high word at least {@code 0x40862E42}), the infinities
+   * and NaN, which {@link MathFinish} makes only where one is. Below that word {@code exp(|x|)}
+   * is what {@link #cosh}'s operand blend passes it, so the common lanes' bits are the blended
+   * port's. A null {@code x} answers null, the finish's validity being the body's: every chain
+   * of {@code otherwise} arms below ends in {@code half*exp(|x|)}, computed from {@code x}.
+   */
+  public VarkaVectorIR coshDispatched(VarkaVectorIR x) {
+    if (x.laneType() != LaneType.DOUBLE) {
+      throw VarkaErrors.illegalArgument("cosh takes a DOUBLE operand, not " + x.laneType());
+    }
+    VarkaVectorIR absBits = absBits(bits(x));
+    VarkaVectorIR ax = fromBits(absBits);
+    // Lines 62-66, as cosh builds them.
+    VarkaVectorIR t = coshSmallT(absBits, ax);
+    VarkaVectorIR w1 = add(lit(ONE), t);
+    Cond small = hiBelow(absBits, HX_COSH_SMALL);
+    // Lines 71 and 76: one exp of |x|, every lane the finish keeps is below o_threshold's word.
+    VarkaVectorIR e = exp(ax);
+    VarkaVectorIR he = mul(lit(0.5), e);
+    // One division: (t*t)/(w+w) in the small range, half/t up to 22.
+    VarkaVectorIR q = div(blend(small, mul(t, t), lit(0.5)), blend(small, add(w1, w1), e));
+    // Line 72: half*t + half/t; line 76: half*exp(|x|).
+    VarkaVectorIR r = blend(hiBelow(absBits, HX_22), add(he, q), he);
+    // Lines 65-66: w below 2^-55, one + (t*t)/(w+w) above it.
+    r = blend(small, blend(hiBelow(absBits, HX_TINY_55), w1, add(lit(ONE), q)), r);
+    // Line 59 and lines 77-88: o_threshold's word and up, the infinities and NaN are one compare.
+    return VarkaVectorIR.MathFinish.unary(MathFn.COSH,
+        at(hiAtLeast(absBits, HX_FILTER), LaneType.DOUBLE), r, x);
   }
 
   // -------------------------------------------------------------------------------------------

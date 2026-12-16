@@ -130,9 +130,96 @@ Commands: in the pull request's description.
 
 ## 8. Sequencing
 
-One part: the plan, `expm1Unreduced`, the tests, the row's dated
-line, the dispatch commands.
+- **761a** (`varka-761`): the plan, `expm1Unreduced`, the tests, the row's dated line, the
+  dispatch commands.
+- **761e** (`varka-761e`, on 761a's branch): `cosh`'s shape dispatch, section 10.
 
 ## 9. Outcome
 
 *Filled when the EPYC runs land.*
+
+## 10. Part 761e: cosh's shape dispatch
+
+*Built on `varka-761e` on 17 December 2026, on `varka-761`; no timing yet.*
+
+### 10.1 What it is
+
+`sinh` has a dispatched form since 760a: its ordinary body in every lane, and the library's call
+over the lanes the body does not cover, made only where a vector holds one (`MathFinish`, one
+mask-to-long test a vector, behind `mathPortDispatch`). `cosh` gets the same, and the same
+option (no new flag): `VarkaMathPort.coshDispatched`, built by `VarkaMathCompiler.portOf` where
+`dispatches` says so, which is now `sinh` or `cosh` under `mathPortDispatch`, with the lane
+count baked and no D2L fall-back (`!convertsFallBack()`), gated as every port is by
+`portAllowed` (JDK 25, no boxing masks, `cse`, the budgets).
+
+The rare lanes are those from o_threshold's word up, `|x|`'s high word at least `0x40862E42`
+(`HX_FILTER`, e_cosh.c line 76's bound), the infinities and NaN: one signed compare of `|x|`'s
+bits. Everything below it is the body of lines 62-72 and 76, which `cosh` already computes:
+`t` as `coshSmallT` (761a's unreduced lines under the tiny return, now one private method both
+forms call, so `cosh`'s tree and shape hash do not move), one `exp(|x|)`, one division, and the
+blends of the small range, `2^-55` and 22. What the dispatched body leaves out of `cosh`:
+the operand blend of the exp (`half*|x|` from the filter's word), the `half*w`, `t*w` of lines
+79-84, the overflow window's compare and its `huge*huge` literal, and the non-finite `x*x`
+blend. The call is `Math.cosh`, which is `StrictMath.cosh` on JDK 25, the version
+`answersSparksCall` admits.
+
+A null `x` answers null: the finish's validity is the body's, and every chain of `otherwise`
+arms in it ends in `half*exp(|x|)`, computed from `x`.
+
+### 10.2 The cost rule, as `sinh`'s
+
+Unchanged from 760 (section 3.2): the option is off by default, so a query keeps the blended
+port or the call until a run flips it; the dispatch is declined with the call where `sinh`'s is
+(no D2L instruction, an unbaked lane count, two long lanes on x86, a JDK other than 25, the
+budgets, `cse` off). An every-row-special vector still computes the body before it calls, so
+it pays the body and the calls; skipping the body there is 760's open clause and is not
+repeated here.
+
+### 10.3 Differs from vfdlibm's `Cosh`, and why
+
+The table is also in the pull request.
+
+| vfdlibm `Cosh` (slice arm) | Varka `coshDispatched` | why |
+|---|---|---|
+| `rare.anyTrue()`, then `StrictMath.cosh(x.lane(i))` and `withLane` at constant indices 0-7, a loop for lanes past 8 | `MathFinish`: one mask-to-long test, the calls unrolled at constant indices over the baked lane count | Varka's IR has no general control flow; `MathFinish` is its one form, and it declines an unbaked count instead of looping |
+| the call is `StrictMath.cosh` | the call is `Math.cosh`, as Spark's code makes | the port answers Spark's bits, which are `StrictMath`'s on JDK 25 only; `answersSparksCall` gates it |
+| the words in `int` lanes (`Lanes.hiInt`, a half-width species) | one compare of `|x|`'s long bits against `0x40862E42 << 32`, as every Varka port | no conversion on the way in; the half-width species was the shape row 716 blames |
+| `Exp.expCore(|x|)`, exp's common path with no special-lane blends | `exp(|x|)`, the whole blended exp port | Varka has no finish form of exp (the report's fix 4); the exp's own blends are the largest cost the dispatch leaves |
+| exp's reduction casts `k` with D2I and I2L | `reduce`'s D2L (branch `varka-port-int-k`, 761c, changes it) | not this part's: `reduce` is untouched |
+| two arms, slice and finish (the small range per lane) | the slice arm only | the finish arm's per-lane calls fire in every vector once 3.5% of lanes are small, as `x` in [-10, 10) has; vfdlibm's own `CoshKindsBench` reads the slice arm lower only at 17% small lanes |
+| an inactive lane (`live`) keeps `x`, never takes the call | a null lane is never called: the call's condition is ANDed with the body's validity | Spark nulls; vfdlibm has no null |
+| always on | behind `mathPortDispatch`, off by default | the default flips only on a run (row 760) |
+| the faults are planted by name (`cosh.splitMoved`, ...) | `coshDispatched` takes no `Fault`; the blended `cosh`'s planted faults stay, and the dispatched form is held to `StrictMath` by the differential | `sinhDispatched` has none either; the small range's bits are `cosh`'s own, which the faults already break |
+
+### 10.4 Files
+
+| file | what |
+|---|---|
+| `VarkaMathPort.java` | `coshSmallT`, `coshDispatched` |
+| `VarkaMathCompiler.java` | `dispatches`, `portOf`, `flagged` |
+| `VarkaEmitOptions.java`, `VarkaEmitOption.java`, `option-classes.tsv` | the option's words and its selector row |
+| `VarkaMathDispatchSuite.java`, `VarkaMathCompilerSuite.java` | the tests, below |
+| `VarkaHyperbolicPortBenchmark.java` | arm 6 for `cosh`, at the session's resolved level |
+| `VarkaCoverageSuite.scala`, `coverage.json`, `docs/sql-varka.md` | the `cosh(x)` row's note |
+
+### 10.5 Tests
+
+- `VarkaMathDispatchSuite`, now over `sinh` and `cosh` (`FNS`): bit identity with
+  `StrictMath` and with the blended port on five classes of 262144 rows (the special classes
+  draw `|x| >= 710` for `cosh`), at the thresholds and their neighbours (`0.5*ln2`, `2^-54`,
+  `2^-55`, 22, o_threshold, the window) with a null row among them; the root is a one-operand
+  finish with no call below it; each method under the huge-method limit; the chain cap; zero
+  allocation on the ordinary, one-in-64 and every-row-special classes.
+- `VarkaMathCompilerSuite`, `dispatchSelectsTheFinish`: the finish is built for `cosh` with and
+  without its own flag, the call stays where the option is off, at level 2 (no D2L) and where
+  no lane count is baked.
+- The option suites (`VarkaEmitOptionClassSuite` reads the new selector row).
+
+### 10.6 Predictions, registered before the run
+
+On the EPYC 9V45, 512 bits, `cosh`, ordinary `x`: arm 6 reads 0.90 to 0.97 of arm 4 (the
+dispatch removes about a dozen of 164 vector operations, counted from the removed nodes, and
+a window literal; the exp's blends and both divisions stay), so the gap to vfdlibm's entry stays near 2x: the selection was never
+`cosh`'s cost, the `exp` in every lane is. One row in 64 special: within 1.15x of ordinary.
+Every row special: 1.3x to 1.6x the per-lane call arm. Allocation 0 B a pass on all. The
+7763 leaves the arm out (no AVX512DQ).

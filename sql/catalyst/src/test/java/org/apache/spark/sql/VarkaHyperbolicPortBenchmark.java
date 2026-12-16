@@ -132,15 +132,18 @@ import org.apache.spark.sql.types.DataTypes;
  *       question whether the port's loss to vfdlibm's entry is the per-vector path selection or
  *       the polynomial inside the ordinary path, function by function: for {@code sinh} the
  *       selection also pays an entire {@code exp} the ordinary lanes never use (VARKA-759).</li>
- *   <li>{@code arm 6, the emitted shape-dispatched port} (VARKA-760b), {@code sinh} only:
- *       {@link VarkaMathPort#sinhDispatched} emitted under {@code mathPortDispatch=true}, the
- *       compiler's own form of arm 5's idea: the slim body in every lane and {@code Math.sinh}'s
- *       call over the lanes with {@code |x| >= 22} or non-finite, one drive loop. It is held to
+ *   <li>{@code arm 6, the emitted shape-dispatched port} (VARKA-760b, VARKA-761e), {@code sinh}
+ *       and {@code cosh}: {@link VarkaMathPort#sinhDispatched} and
+ *       {@link VarkaMathPort#coshDispatched} emitted under {@code mathPortDispatch=true}, at the
+ *       emit level a session on this host resolves ({@link #dispatchOptions}), the compiler's own
+ *       form of arm 5's idea: the slim body in every lane and {@code Math.sinh}'s call over the
+ *       lanes with {@code |x| >= 22} or non-finite, or {@code Math.cosh}'s over the lanes from
+ *       o_threshold's word up or non-finite, one drive loop. It is held to
  *       {@code StrictMath} bit for bit over every class like the other arms, and left out, with
  *       a note naming the reason, on a host where the compiler would not build it: no AVX512DQ
  *       (its double-to-long cast would box), a JDK other than 25, or two 64-bit lanes on x86.
  *       Arm 5 stays beside it, so the gap between the preview and the emitted code is on the
- *       page; {@code cosh} and {@code tanh} have no emitted form and keep arm 5 alone.</li>
+ *       page; {@code tanh} has no emitted form and keeps arm 5 alone.</li>
  * </ul>
  *
  * <p>VARKA-770 adds a narrow class, {@code x} in {@code (-1, 1)}, after the three classes of
@@ -393,6 +396,11 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
 
     boolean shaped() {
       return this == SINH || this == COSH || this == TANH;
+    }
+
+    /** Whether the compiler has a dispatched form of this function (arm 6). */
+    boolean dispatches() {
+      return this == SINH || this == COSH;
     }
 
     String lower() {
@@ -1688,39 +1696,57 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
   }
 
   /**
-   * {@code sinh}'s shape-dispatched port as the compiler builds it under
-   * {@code mathPortDispatch} (VARKA-760): {@link VarkaMathPort#sinhDispatched}, emitted by
-   * {@link VarkaLoopEmitter} under the defaults with the option on, so the call over the flagged
-   * lanes is the finish the compiler writes and the kernel is the one a query would run.
+   * The options arm 6 is emitted under: the defaults with {@code mathPortDispatch} on, at the
+   * level a session on this host resolves ({@code VarkaSessionEmit.resolve}): level 3 where the
+   * JVM's conversions are instructions (an x86 host with AVX512DQ, an aarch64 one), and the
+   * default's unknown level elsewhere, where {@link #dispatchDecline} leaves the arm out
+   * anyway. The level changes no byte of the kernel (the same emitter reads it only through
+   * {@code convertsFallBack}); it makes the options the compiler would be given.
    */
-  private Kernel dispatchedKernel(VarkaGeneratedClassLoader loader) {
+  private static VarkaEmitOptions dispatchOptions() {
+    VarkaEmitOptions on = VarkaEmitOptions.DEFAULTS.withMathPortDispatch(true);
+    return VarkaHostIsa.host().conversionsAreInstructions()
+        ? on.withUseAVX(VarkaEmitOptions.AVX512_LEVEL) : on;
+  }
+
+  /**
+   * {@code fn}'s shape-dispatched port, {@code sinh}'s or {@code cosh}'s, as the compiler builds
+   * it under {@code mathPortDispatch} (VARKA-760, VARKA-761): {@link VarkaMathPort#sinhDispatched}
+   * or {@link VarkaMathPort#coshDispatched}, emitted by {@link VarkaLoopEmitter} under
+   * {@link #dispatchOptions}, so the call over the flagged lanes is the finish the compiler
+   * writes and the kernel is the one a query would run.
+   */
+  private Kernel dispatchedKernel(Fn fn, VarkaGeneratedClassLoader loader) {
     var table = new VarkaMathPort.Table();
-    var root = new VarkaMathPort(table).sinhDispatched(new ColumnRef(0, LaneType.DOUBLE));
+    var port = new VarkaMathPort(table);
+    var x = new ColumnRef(0, LaneType.DOUBLE);
+    var root = fn == Fn.COSH ? port.coshDispatched(x) : port.sinhDispatched(x);
     long[] lits = table.values();
     int id = nextId++;
     claimCaseId(id);
     String name = "org.apache.spark.sql.varka.execution.VarkaHyperbolicBench" + id;
     byte[] bytes = VarkaLoopEmitter.emit(name, List.of(root), 1, lits.length, null, null,
-        VarkaEmitOptions.DEFAULTS.withMathPortDispatch(true));
-    return new Kernel(Fn.SINH, true, true, defineKernel(loader, name, bytes), lits, bytes);
+        dispatchOptions());
+    return new Kernel(fn, true, true, defineKernel(loader, name, bytes), lits, bytes);
   }
 
   /**
-   * Why the compiler would not build {@code sinh}'s dispatched form on this host, or empty where
+   * Why the compiler would not build {@code fn}'s dispatched form on this host, or empty where
    * it would: the gate of {@code VarkaMathCompiler.dispatches} and {@code portAllowed}, read
    * from the host instead of a session's options.
    */
-  private static String dispatchDecline(int lanes) {
-    if (!VarkaMathPort.answersSparksCall(MathFn.SINH)) {
+  private static String dispatchDecline(Fn fn, int lanes) {
+    String call = "Math." + fn.lower();
+    if (!VarkaMathPort.answersSparksCall(mathFn(fn))) {
       return "the port is not Spark's bits on JDK " + Runtime.version().feature();
     }
     if (VarkaHostIsa.conversionsFallBack()) {
       return "the host has no D2L instruction (no AVX512DQ), so the dispatch's double-to-long "
-          + "cast runs as the Vector API's Java loop and boxes, and the compiler keeps Math.sinh";
+          + "cast runs as the Vector API's Java loop and boxes, and the compiler keeps " + call;
     }
     if (lanes <= 2 && VarkaHostIsa.isX86(System.getProperty("os.arch"))) {
       return "x86 at " + lanes + " doubles a vector runs every 64-bit mask as the Vector API's "
-          + "Java fallback, so the compiler keeps Math.sinh";
+          + "Java fallback, so the compiler keeps " + call;
     }
     return "";
   }
@@ -1975,14 +2001,23 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
           require(k == null || lanes(k) == lanes, "the kernels run at different lane counts");
         }
       }
-      // Arm 6 (VARKA-760b): sinh's dispatched port as the compiler emits it, where the compiler
-      // would build it on this host; otherwise a decline line says why and the arm is left out.
-      String dispatchDecline = dispatchDecline(lanes);
-      Kernel emittedKernel = pairs.stream().anyMatch(pair -> pair[1].fn() == Fn.SINH)
-          && dispatchDecline.isEmpty() ? dispatchedKernel(loader) : null;
-      if (emittedKernel != null) {
-        require(lanes(emittedKernel) == lanes, "the emitted dispatched kernel runs at another "
-            + "lane count");
+      // Arm 6 (VARKA-760b, VARKA-761e): the dispatched port of sinh and of cosh as the compiler
+      // emits it, where the compiler would build it on this host; otherwise a decline line says
+      // why and the arm is left out.
+      Map<Fn, String> dispatchDeclines = new TreeMap<>();
+      Map<Fn, Kernel> emittedKernels = new TreeMap<>();
+      for (Kernel[] pair : pairs) {
+        Fn fn = pair[1].fn();
+        if (fn.dispatches()) {
+          String decline = dispatchDecline(fn, lanes);
+          dispatchDeclines.put(fn, decline);
+          if (decline.isEmpty()) {
+            Kernel emittedKernel = dispatchedKernel(fn, loader);
+            require(lanes(emittedKernel) == lanes, "the emitted dispatched " + fn.lower()
+                + " kernel runs at another lane count");
+            emittedKernels.put(fn, emittedKernel);
+          }
+        }
       }
       reportCaseIds();
       // The stock Spark projections: one catalyst expression a function, compiled by Spark's
@@ -1997,10 +2032,14 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
       for (Kernel[] pair : pairs) {
         shapes.add(pair[1].fn().shaped() ? new ShapeDrive(pair[1], b) : null);
       }
-      KernelDrive emittedDrive = emittedKernel == null ? null : new KernelDrive(emittedKernel, b);
+      Map<Fn, KernelDrive> emittedDrives = new TreeMap<>();
+      for (Map.Entry<Fn, Kernel> emittedEntry : emittedKernels.entrySet()) {
+        emittedDrives.put(emittedEntry.getKey(),
+            new KernelDrive(emittedEntry.getValue(), b));
+      }
       // The witness records from before any kernel runs, so it sees every compile of each.
       var witness = VarkaTierWitness.get();
-      if (emittedKernel != null) {
+      for (Kernel emittedKernel : emittedKernels.values()) {
         witness.watch(emittedKernel.kernel().getClass().getName());
       }
       for (Kernel[] pair : pairs) {
@@ -2030,17 +2069,17 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
           b.fill(fnClasses.get(0));
           SettleResult callResult = call == null ? null : settle(call, passes);
           SettleResult portResult = settle(port, passes);
-          KernelDrive emitted = fn == Fn.SINH ? emittedDrive : null;
+          KernelDrive emitted = emittedDrives.get(fn);
           SettleResult emittedResult = emitted == null ? null : settle(emitted, passes);
           if (emittedResult != null) {
-            System.out.println("dry run, tier of the sinh kernel, the emitted dispatched port: "
-                + emittedResult.text());
+            System.out.println("dry run, tier of the " + name + " kernel, the emitted "
+                + "dispatched port: " + emittedResult.text());
             if (!emittedResult.settled()) {
               emitted = null;
             }
-          } else if (fn == Fn.SINH) {
-            System.out.println("dry run, sinh: arm 6 (the emitted dispatched port) is left out: "
-                + dispatchDecline);
+          } else if (fn.dispatches()) {
+            System.out.println("dry run, " + name + ": arm 6 (the emitted dispatched port) is "
+                + "left out: " + dispatchDeclines.get(fn));
           }
           if (callResult != null) {
             System.out.println("dry run, tier of the " + name + " kernel, " + pair[0].form()
@@ -2095,7 +2134,8 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
             if (shapes.get(f) != null) {
               shapes.get(f).drive();
             }
-            if (fn == Fn.SINH && emittedDrive != null) {
+            KernelDrive emittedDrive = emittedDrives.get(fn);
+            if (emittedDrive != null) {
               // Arm 6 has a data-dependent call over the flagged lanes: a loop compiled on the
               // ordinary class alone would prune it and deoptimize on the first special class.
               emittedDrive.driveChecked();
@@ -2116,12 +2156,12 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
           if (!decline.isEmpty()) {
             note(decline);
           }
-          if (pair[1].fn() == Fn.SINH) {
-            note(emittedLine(emittedDrive != null, dispatchDecline));
+          if (pair[1].fn().dispatches()) {
+            note(emittedLine(pair[1].fn(), emittedDrives.containsKey(pair[1].fn()),
+                dispatchDeclines.get(pair[1].fn())));
           }
           for (Inputs in : classes) {
-            runClass(pair, projection, shape, b,
-                pair[1].fn() == Fn.SINH ? emittedDrive : null, in);
+            runClass(pair, projection, shape, b, emittedDrives.get(pair[1].fn()), in);
           }
         });
       }
@@ -2132,12 +2172,18 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
   }
 
   /** The line that says which code arm 6 ran, or why the compiler's form is not on this host. */
-  private static String emittedLine(boolean built, String decline) {
+  private static String emittedLine(Fn fn, boolean built, String decline) {
+    String name = fn.lower();
+    String body = fn == Fn.COSH
+        ? "the slim body in every lane and Math.cosh's call over the lanes from o_threshold's "
+            + "word up or non-finite"
+        : "the slim body in every lane and Math.sinh's call over the lanes with |x| >= 22 or "
+            + "non-finite";
     return built
-        ? "sinh(form): arm 6 Varka kernel, the emitted shape-dispatched port: sinhDispatched "
-            + "emitted with mathPortDispatch=true, the slim body in every lane and Math.sinh's "
-            + "call over the lanes with |x| >= 22 or non-finite, as the compiler builds it"
-        : "sinh(form): arm 6, the emitted shape-dispatched port, is left out: " + decline;
+        ? name + "(form): arm 6 Varka kernel, the emitted shape-dispatched port: " + name
+            + "Dispatched emitted with mathPortDispatch=true, " + body + ", as the compiler "
+            + "builds it"
+        : name + "(form): arm 6, the emitted shape-dispatched port, is left out: " + decline;
   }
 
   /**
