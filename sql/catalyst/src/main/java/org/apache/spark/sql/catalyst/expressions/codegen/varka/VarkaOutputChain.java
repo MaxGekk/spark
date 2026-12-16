@@ -94,7 +94,8 @@ final class VarkaOutputChain {
       Chain chain, boolean byDepth) {
     VarkaEmitOptions options = analysis.options;
     VarkaVectorIR root = outputs.get(o);
-    if (!options.validityByBitmap() || !options.cse() || chain.links(numInputs) >= MAX_LINKS
+    if (options.methodByteBudget() == 0 || !options.validityByBitmap() || !options.cse()
+        || chain.links(numInputs) >= MAX_LINKS
         || numInputs >= VarkaEmitBudget.MAX_INPUTS || analysis.narrowGroups() != 1
         || analysis.lanes == 0 || !stridesAsPlane(analysis.lane) || root instanceof Cond
         || VarkaVectorIR.writesBitmaps(root)) {
