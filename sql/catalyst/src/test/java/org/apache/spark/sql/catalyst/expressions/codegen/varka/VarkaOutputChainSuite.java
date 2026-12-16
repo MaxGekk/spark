@@ -301,10 +301,13 @@ public final class VarkaOutputChainSuite {
     int batches = 64;
     try (Arena arena = Arena.ofConfined()) {
       Batch b = Batch.of(arena, 1, rows, i -> i % 7 == 3);
+      // The pieces are compiled when the kernel stops allocating: C2 takes some seconds a piece,
+      // and a loaded machine more, so the warm-up is rounds of a few batches under a deadline.
       long allocated = Long.MAX_VALUE;
-      for (int round = 0; round < 12 && VarkaAllocationSampler.suspect(allocated, rows * batches);
-          round++) {
-        for (int k = 0; k < 20000; k++) {
+      long deadline = System.nanoTime() + 180_000_000_000L;
+      for (int round = 0; round < 80 && System.nanoTime() < deadline
+          && VarkaAllocationSampler.suspect(allocated, rows * batches); round++) {
+        for (int k = 0; k < 2500; k++) {
           b.run(loaded.kernel());
         }
         long before = VarkaAllocationSampler.allocatedBytes();
