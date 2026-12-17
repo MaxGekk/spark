@@ -100,9 +100,8 @@ class VarkaEmitterValiditySuite extends VarkaEmitterTestBase with VarkaOwnJvm {
 
   private val supportClass = "org.apache.spark.sql.varka.vector.VarkaVectorSupport"
 
-  /** The validity work in a method: every VarkaVectorSupport call but the segment mapping,
-   *  which every body mode emits per segment and which would keep this off zero for ever
-   *  (VARKA-70.md 3.3). */
+  /** The validity work in a method: every VarkaVectorSupport call but a segment mapping
+   *  through the engine's helper, which would keep this off zero for ever (VARKA-70.md 3.3). */
   private def validityOps(bytes: Array[Byte], method: String): Int =
     VarkaEmitterTestSupport.invocationCount(bytes, method, supportClass, Seq("ofAddress").asJava)
 

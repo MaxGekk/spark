@@ -193,11 +193,13 @@ public final class VarkaEmitterTestSupport {
   /**
    * {@link #invocationCount} with the named callees left out. The owner-wide count answers "how
    * many lane ops", which is the right question for {@code jdk.incubator.vector.IntVector} and
-   * the wrong one for {@code VarkaVectorSupport}: {@code loadSegment} emits an
-   * {@code ofAddress} for every segment the body touches, in every body mode, so a count that
-   * includes it can never reach zero however much validity work is removed, and VARKA-70's
-   * registered targets of "0" would be unreachable with the tool that is supposed to read them.
-   * Excluding {@code ofAddress} leaves exactly the validity work - the {@code validityBitsAt*}
+   * the wrong one for {@code VarkaVectorSupport}: a body maps a segment for
+   * everything it touches, in every body mode, and a count that included the mapping could never
+   * reach zero however much validity work is removed, and VARKA-70's registered targets of "0"
+   * would be unreachable with the tool that is supposed to read them. A body now maps with the
+   * JDK's own {@code MemorySegment} calls, so the exclusion of {@code ofAddress} stays only to
+   * keep a mapping through the engine's helper from counting as validity work. Excluding it
+   * leaves exactly the validity work - the {@code validityBitsAt*}
    * reads, the {@code orValidityBitsAt*} and {@code orPartialValidityBitsAt*} writes, and
    * VARKA-70's whole-batch {@code copyValidity}/{@code andValidity}/{@code orValidity}.
    *

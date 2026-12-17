@@ -51,7 +51,7 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Tab
  * <p>"Warmed" means C2 has compiled every method a batch runs, which is a matter of time and not
  * of batch count, so the test drives batches in rounds until a round of 2000 reads zero, up to
  * {@link #WARM_NANOS}; the bound on the last round is zero and strict. Time is not the whole of
- * it: the segments {@code ofAddress} makes are removed by escape analysis only where C2 inlined
+ * it: the segments a body maps are removed by escape analysis only where C2 inlined
  * every call around them, and a call site that had no profile when its method was compiled stays
  * a call for the JVM's life, so a round can read 80 bytes however long the loop runs
  * (VARKA-772.md section 5). A class of its own, so in a JVM of its own: the other table-lookup
