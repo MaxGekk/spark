@@ -126,17 +126,56 @@ profile, and a compiled method keeps what it inlined for the JVM's life. A four-
 compiles in the order that leaves such a gap often, which is why the 256-bit runs passed by luck
 and not by design. The width matters only through the compile queue's length.
 
-What this part does about it: `prepareOutputValidity`'s fill step no longer maps a segment, it
-writes the bytes of `setValid` through one static all-memory segment (`setValidAt`), which no
-inlining decision can make allocate; `VarkaVectorSupportSetValidTest` holds it to `setValid`'s
-bytes at every length to 80 rows. That removed the allocation from the plan's method: 7 of 55
-local runs at four processors still failed, none from `setValid`. The rest is the same
-`ofAddress` call in the prologue of the masked epilogue `epilogueDense0`, which this kernel's
-`NarrowLane` index runs on every batch (a kernel that converts between lanes stops its loop one
-long lane group early), so the epilogue cannot return before mapping its segments. A last fix,
-emitting `MemorySegment.ofAddress(addr).reinterpret(bytes)` (a method of six bytes and a method
-the JDK forces to inline) in the emitted bodies, with the sanitizer's check beside it, is the
-way left; it changes every body's prologue and is not made here.
+What this part does about it, and what it leaves open. Two changes, one of which helps and one of
+which moves nothing that was measured.
+
+*The plan's fill step* (`prepareOutputValidity`) writes the bytes of `setValid` through one static
+all-memory segment (`setValidAt`), which no inlining decision can make allocate;
+`VarkaVectorSupportSetValidTest` holds it to `setValid`'s bytes at every length to 80 rows. A
+sized segment made inside it would need the same inlining as the bodies' (below), so the
+all-memory form stays, and its javadoc says why.
+
+*The emitted bodies* map each segment with `MemorySegment.ofAddress(addr).reinterpret(bytes)`
+themselves (`VarkaBodyEmitter.mapSegment`, six emission sites: the scratch, the whole-word
+bitmaps, an input's validity, a narrowed input, a decimal and the generic `loadSegment`), with the
+sanitizer's check beside it behind `VarkaMemorySanitizer.ENABLED`, and no longer through
+`VarkaVectorSupport.ofAddress`. Local runs at `-XX:ActiveProcessorCount=4` of this suite, same
+harness, the head before this change (`20a269abf1a`) against this one:
+
+| vector width | before | after |
+|---|---|---|
+| 512 bits, sanitizer on | 5 of 50 failed | 0 of 50 failed |
+| 512 bits, sanitizer off | not run | 0 of 50 failed |
+| 256 bits, sanitizer off | 7 of 14 failed | 5 of 10 failed |
+
+So the change removes the 512-bit failures that were measured and none of the 256-bit ones, and
+the 256-bit failures are not new: the CI runners that pass do so by luck of the compile order.
+The engine test of the fill step runs in CI's `varka-engine` job, Maven surefire over
+`sql/varka/engine/pom.xml`, and not in sbt, which ignores the module's JUnit 5 tests; it passed
+there locally (`mvn -o -f sql/varka/engine/pom.xml test -Dtest=VarkaVectorSupportSetValidTest`).
+
+*Why it cannot be finished from the emitter.* C2 removes a segment only if it inlines every call
+between its making and its last use. `MemorySegment.ofAddress` (6 bytes) is trivial and
+`reinterpret(long)` is `@ForceInline`, but the object is made in the private
+`AbstractMemorySegmentImpl.reinterpretInternal` (61 bytes) behind it, and `asSlice` makes it in
+`asSliceNoCheck`; neither is forced. HotSpot (`opto/bytecodeInfo.cpp`) inlines a callee of more
+than `MaxInlineSize` (35) bytes only where `call_site_count / invocation_count` of the *caller*,
+here `reinterpret`, reaches `InlineFrequencyRatio`, and says "too big" or "low call site
+frequency" when it does not. `reinterpret` was compiled at tier 2, which keeps no call-site
+profile, when C2 queued a body; the body keeps the call for the JVM's life and allocates two
+segments a mapping a batch (the failing 256-bit runs read 160 to 480 B a batch, from
+`loopDense0`, `epilogueDense0` and, before this change, `VarkaVectorSupport.ofAddress`).
+Forcing the one call settles it: with `-XX:CompileCommand=inline,jdk.internal.foreign.
+AbstractMemorySegmentImpl::reinterpretInternal`, 20 of 20 runs at 256 bits read zero. That flag is
+a diagnosis and not a fix: nothing in the JDK's API makes a sized segment through forced or
+trivial calls only.
+
+*What is left for the owner.* A body that addresses memory through one static all-memory segment
+(`ALL.get(layout, addr + offset)`, as `setValidAt` does) allocates nothing whatever C2 decides,
+and drops the sized segment's bounds check from every kernel access, which `VarkaSegments`' doc and
+the memory sanitizer (VARKA-263) are built around: an owner decision, and a rewrite of every
+body's loads and stores. Until it is made this suite fails at 256 bits about half the time on a
+four-core host, and the zero is not guaranteed at 512 either.
 The registry suites (`git grep -l -E 'getPermittedSubclasses|a node type was
 added' sql/catalyst/src/test`) and the push check's R1 name the record.
 

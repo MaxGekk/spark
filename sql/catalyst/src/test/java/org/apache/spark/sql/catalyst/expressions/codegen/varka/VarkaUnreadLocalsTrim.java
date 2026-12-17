@@ -197,7 +197,7 @@ final class VarkaUnreadLocalsTrim {
     int last = previous(els, store);
     if (els.get(last) instanceof InvokeInstruction inv) {
       String m = inv.name().stringValue();
-      if (m.equals("ofAddress")) {
+      if (m.equals("reinterpret")) {
         if (els.get(start) instanceof LoadInstruction l) {
           if (l.typeKind() == TypeKind.LONG) {
             return "segment: scratch";

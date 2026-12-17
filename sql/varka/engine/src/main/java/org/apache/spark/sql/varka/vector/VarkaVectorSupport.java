@@ -662,13 +662,19 @@ public final class VarkaVectorSupport {
   /**
    * {@link #setValid} on the bitmap at {@code addr} of {@code nominal} bytes, through no segment
    * of its own: {@link AllMemory#SEGMENT} is one object for the JVM, so no batch allocates,
-   * whatever C2 inlined. The segment form needs C2 to remove two segments a batch
+   * whatever C2 inlined. The segment form needs C2 to remove the segments a batch makes
    * ({@code ofAddress}'s and {@code setValid}'s slice), which it does only if it inlines every
-   * call between them, and a call site that ran only in C1's unprofiled tier when the plan's
-   * method was compiled is not inlined: a warmed kernel then allocated 80 bytes a batch for the
-   * JVM's life (VARKA-772, on a four-core runner). The bytes written are {@code setValid}'s, and
-   * no more than {@code nominal} (a bitmap of {@code rows} rows is {@code (rows + 7) / 8}
-   * bytes), but the segment does not check it: that check is the one {@link #SANITIZE} runs.
+   * call between their making and their last use. No sized segment can be made through calls
+   * that are all trivial or {@code @ForceInline}: {@code reinterpret(long)} is forced, but the
+   * object is made in the private {@code reinterpretInternal} (61 bytes) behind it, and
+   * {@code asSlice} makes it in {@code asSliceNoCheck}; C2 inlines a callee that size only at a
+   * call site its caller's profile shows hot, and a method that ran only in C1's unprofiled tier
+   * when the plan's method was compiled has none ("failed to inline: too big" or "low call site
+   * frequency" in {@code -XX:+PrintInlining}). A warmed kernel then allocated 80 bytes a batch
+   * for the JVM's life (VARKA-772, on a four-core runner). The bytes written are
+   * {@code setValid}'s, and no more than {@code nominal} (a bitmap of {@code rows} rows is
+   * {@code (rows + 7) / 8} bytes), but the segment does not check it: that check is the one
+   * {@link #SANITIZE} runs.
    */
   private static void setValidAt(long addr, long nominal, int rows) {
     if (SANITIZE) {

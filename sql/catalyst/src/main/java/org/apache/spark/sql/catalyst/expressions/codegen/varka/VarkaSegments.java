@@ -26,9 +26,12 @@ import java.lang.foreign.MemorySegment;
  * that a check of the size against the buffer's real capacity (VARKA-263) has one place to stand;
  * {@code dev/varka_precommit.sh} rejects a raw {@code .reinterpret(} in main code elsewhere.
  *
- * <p>The engine has the same function, {@code VarkaVectorSupport.ofAddress}, which the emitted
- * kernels call. The two are separate because catalyst and the engine cannot see each other at
- * compile time.
+ * <p>The engine has the same function, {@code VarkaVectorSupport.ofAddress}, which its own
+ * helpers call. The emitted kernels call neither: each maps its segments with
+ * {@code MemorySegment.ofAddress(addr)} and {@code reinterpret(bytes)} itself, behind the
+ * sanitizer's check (VarkaBodyEmitter.mapSegment), one call fewer between the body and the JDK's
+ * {@code reinterpretInternal}. The two functions are separate because catalyst and the engine
+ * cannot see each other at compile time.
  */
 public final class VarkaSegments {
 

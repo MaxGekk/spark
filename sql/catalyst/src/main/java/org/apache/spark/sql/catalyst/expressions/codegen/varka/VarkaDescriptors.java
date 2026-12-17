@@ -86,9 +86,16 @@ final class VarkaDescriptors {
 
   static final MethodTypeDesc INIT = MethodTypeDesc.of(ConstantDescs.CD_void);
 
-  /** {@code MemorySegment VarkaVectorSupport.ofAddress(long, long)}. */
-  static final MethodTypeDesc OF_ADDRESS =
-      MethodTypeDesc.of(MEMORY_SEGMENT, ConstantDescs.CD_long, ConstantDescs.CD_long);
+  static final ClassDesc SANITIZER = ClassDesc.of(VarkaMemorySanitizer.class.getName());
+  /** {@code MemorySegment MemorySegment.ofAddress(long)}. */
+  static final MethodTypeDesc SEGMENT_AT =
+      MethodTypeDesc.of(MEMORY_SEGMENT, ConstantDescs.CD_long);
+  /** {@code MemorySegment MemorySegment#reinterpret(long)}. */
+  static final MethodTypeDesc SEGMENT_SIZED =
+      MethodTypeDesc.of(MEMORY_SEGMENT, ConstantDescs.CD_long);
+  /** {@code void VarkaMemorySanitizer.check(long, long)}. */
+  static final MethodTypeDesc SANITIZER_CHECK =
+      MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_long, ConstantDescs.CD_long);
   /** {@code void VarkaVectorSupport.zero(MemorySegment)}. */
   static final MethodTypeDesc ZERO =
       MethodTypeDesc.of(ConstantDescs.CD_void, MEMORY_SEGMENT);

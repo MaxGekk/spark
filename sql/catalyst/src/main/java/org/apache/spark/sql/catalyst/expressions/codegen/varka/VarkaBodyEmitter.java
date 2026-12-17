@@ -446,12 +446,12 @@ final class VarkaBodyEmitter {
     if (s.scratchSeg < 0) {
       return;
     }
-    cb.lload(analysis.scratchParam());
-    cb.lload(s.dataBytes);
-    cb.loadConstant((long) analysis.materialized.size() * Analysis.SCRATCH_VECTORS
-        + analysis.stripPlanes());
-    cb.lmul();
-    cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
+    mapSegment(cb, () -> cb.lload(analysis.scratchParam()), () -> {
+      cb.lload(s.dataBytes);
+      cb.loadConstant((long) analysis.materialized.size() * Analysis.SCRATCH_VECTORS
+          + analysis.stripPlanes());
+      cb.lmul();
+    });
     cb.astore(s.scratchSeg);
   }
 
@@ -529,18 +529,16 @@ final class VarkaBodyEmitter {
    */
   private static void loadWholeWords(CodeBuilder cb, Analysis analysis, int arrayParam,
       int index, int destSlot) {
-    cb.aload(arrayParam);
-    cb.loadConstant(index);
-    cb.laload();
-    cb.iload(analysis.lane.pLength);
-    cb.loadConstant(63);
-    cb.iadd();
-    cb.i2l();
-    cb.loadConstant(64L);
-    cb.ldiv();
-    cb.loadConstant(3);
-    cb.lshl();
-    cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
+    mapSegment(cb, () -> loadAddress(cb, arrayParam, index), () -> {
+      cb.iload(analysis.lane.pLength);
+      cb.loadConstant(63);
+      cb.iadd();
+      cb.i2l();
+      cb.loadConstant(64L);
+      cb.ldiv();
+      cb.loadConstant(3);
+      cb.lshl();
+    });
     cb.astore(destSlot);
   }
 
@@ -595,11 +593,9 @@ final class VarkaBodyEmitter {
       cb.ifle(noNulls);
       cb.loadConstant(1);
       cb.istore(s.hasNulls[i]);
-      cb.aload(P_SRC_VALIDITY);
-      cb.loadConstant(i);
-      cb.laload();
-      cb.lload(s.validityBytes);
-      cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
+      int column = i;
+      mapSegment(cb, () -> loadAddress(cb, P_SRC_VALIDITY, column),
+          () -> cb.lload(s.validityBytes));
       cb.astore(s.srcValSeg[i]);
       cb.goto_(stateDone);
       cb.labelBinding(noNulls);
@@ -2277,14 +2273,12 @@ final class VarkaBodyEmitter {
   private static void loadNarrowedSegment(
       CodeBuilder cb, Analysis analysis, int arrayParam, int index, int destSlot,
       Lane stored) {
-    cb.aload(arrayParam);
-    cb.loadConstant(index);
-    cb.laload();
-    cb.iload(analysis.lane.pLength);
-    cb.i2l();
-    cb.loadConstant(stored.byteStride);
-    cb.lmul();
-    cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
+    mapSegment(cb, () -> loadAddress(cb, arrayParam, index), () -> {
+      cb.iload(analysis.lane.pLength);
+      cb.i2l();
+      cb.loadConstant(stored.byteStride);
+      cb.lmul();
+    });
     cb.astore(destSlot);
   }
 
@@ -2315,32 +2309,64 @@ final class VarkaBodyEmitter {
    */
   private static void loadDecimalSegment(
       CodeBuilder cb, Analysis analysis, int arrayParam, int index, int destSlot) {
-    cb.aload(arrayParam);
-    cb.loadConstant(index);
-    cb.laload();
-    cb.iload(analysis.lane.pLength);
-    cb.i2l();
-    cb.loadConstant(VarkaVectorWalk.DECIMAL_SLOT_BYTES);
-    cb.lmul();
     // At zero, the default, nothing is emitted.
     int misdescribed = analysis.options.misdescribeDataBytes();
-    if (misdescribed != 0) {
-      cb.loadConstant((long) misdescribed);
-      cb.ladd();
-    }
-    cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
+    mapSegment(cb, () -> loadAddress(cb, arrayParam, index), () -> {
+      cb.iload(analysis.lane.pLength);
+      cb.i2l();
+      cb.loadConstant(VarkaVectorWalk.DECIMAL_SLOT_BYTES);
+      cb.lmul();
+      if (misdescribed != 0) {
+        cb.loadConstant((long) misdescribed);
+        cb.ladd();
+      }
+    });
     cb.astore(destSlot);
   }
 
   /** {@code local = VarkaVectorSupport.ofAddress(param[index], lload(bytes))}. */
   private static void loadSegment(
       CodeBuilder cb, int arrayParam, int index, int bytesSlot, int destSlot) {
+    mapSegment(cb, () -> loadAddress(cb, arrayParam, index), () -> cb.lload(bytesSlot));
+    cb.astore(destSlot);
+  }
+
+  /** {@code param[index]}: the address of a buffer, from the caller's array of addresses. */
+  private static void loadAddress(CodeBuilder cb, int arrayParam, int index) {
     cb.aload(arrayParam);
     cb.loadConstant(index);
     cb.laload();
-    cb.lload(bytesSlot);
-    cb.invokestatic(SUPPORT, "ofAddress", OF_ADDRESS);
-    cb.astore(destSlot);
+  }
+
+  /**
+   * Leaves a segment of exactly the bytes {@code bytes} pushes at the address
+   * {@code address} pushes: {@code MemorySegment.ofAddress(address)} then
+   * {@code reinterpret(bytes)}, the emitted body's own two calls and not
+   * {@code VarkaVectorSupport.ofAddress}'s. That removes one call C2 may decline to inline
+   * ({@code ofAddress} of the engine is 22 bytes, inlined only at a hot call site), and no
+   * more: the JDK's {@code ofAddress} is 6 bytes and {@code reinterpret(long)} is forced to
+   * inline, but the object is made in {@code reinterpretInternal} behind it, 61 bytes,
+   * inlined only at a call site its caller's profile shows hot. A body C2 compiled before
+   * {@code reinterpret} had a C1 profile keeps the call, and allocates the segment every
+   * batch for the JVM's life (VARKA-772.md section 5).
+   *
+   * <p>Each expression is pushed twice, which is why each is a side-effect-free
+   * {@link Runnable}: once for the memory sanitizer's check, behind the {@code ENABLED}
+   * flag so that an unsanitized body runs none of it and the check takes the bare address
+   * and size and not the segment, which must not escape; once for the mapping.
+   */
+  private static void mapSegment(CodeBuilder cb, Runnable address, Runnable bytes) {
+    Label unchecked = cb.newLabel();
+    cb.getstatic(SANITIZER, "ENABLED", ConstantDescs.CD_boolean);
+    cb.ifeq(unchecked);
+    address.run();
+    bytes.run();
+    cb.invokestatic(SANITIZER, "check", SANITIZER_CHECK);
+    cb.labelBinding(unchecked);
+    address.run();
+    cb.invokestatic(MEMORY_SEGMENT, "ofAddress", SEGMENT_AT, true);
+    bytes.run();
+    cb.invokeinterface(MEMORY_SEGMENT, "reinterpret", SEGMENT_SIZED);
   }
 
   /**
