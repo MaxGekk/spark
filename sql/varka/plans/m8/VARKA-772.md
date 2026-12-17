@@ -98,10 +98,11 @@ and the last index, every lane count the host runs, a table with `-0.0` and NaN 
 unbounded index and a guard wider than the table are refused; a live lane outside the guard
 declines the batch; a dead lane outside it (a null row) does not throw; a planted wrong table is
 caught by the same comparison (the test of the test); a class with tables over the method
-budget is declined. `VarkaTableLookupAllocationSuite`, in a JVM of its own, holds a warmed gathering kernel to zero
-bytes a batch. "Warmed" is C2 code for the dense loop, the epilogue and `run`, which is time and
-not a count of batches: the suite drives rounds of 22,000 batches until a round of 2,000 reads
-zero, for up to 30 seconds. A first version with six rounds failed on CI one run in five or six
+budget is declined. `VarkaTableLookupAllocationSuite`, in a JVM of its own, holds a warmed
+gathering kernel to zero bytes a batch. "Warmed" is C2 code for the dense loop, the epilogue
+and `run`, which is time and not a count of batches: the suite drives rounds of 22,000
+batches until a round of 2,000 reads zero, for up to 30 seconds. A first version with six rounds
+failed on CI one run in five or six
 (80 B a batch; Intel Xeon 8573C and AMD EPYC 9V74 runners of four cores) and, at
 `-XX:ActiveProcessorCount=4` with `-XX:+PrintCompilation`, locally one run in six: the last round
 ended while `epilogueDense0` and `run` were still queued for C2. **That explanation is refuted
@@ -111,8 +112,8 @@ batch, every batch) after 30 seconds on an Intel Xeon Platinum 8370C of four cor
 in place the 80 B stayed.
 
 The cause, found locally with `-XX:ActiveProcessorCount=4` (the laptop reads 512-bit vectors
-too, and failed one run in two to four; with the matrix harness's defaults, memory sanitizer on): a
-JFR `jdk.ObjectAllocationSample` of a failing run, at a stack depth of 96 and a throttle high
+too, and failed one run in two to four; with the matrix harness's defaults, memory sanitizer
+on): a JFR `jdk.ObjectAllocationSample` of a failing run, at a stack depth of 96 and a throttle high
 enough to see 80 B a batch, names `NativeMemorySegmentImpl` allocated from
 `VarkaVectorSupport.setValid` (`asSlice`) and `ofAddress` (`reinterpret`), both called from
 `prepareOutputValidity`, which every kernel's `run` calls; nothing from the gather. They are
@@ -128,8 +129,8 @@ and not by design. The width matters only through the compile queue's length.
 What this part does about it: `prepareOutputValidity`'s fill step no longer maps a segment, it
 writes the bytes of `setValid` through one static all-memory segment (`setValidAt`), which no
 inlining decision can make allocate; `VarkaVectorSupportSetValidTest` holds it to `setValid`'s
-bytes at every length to 80 rows. That removed the allocation from the plan's method: 7 of 55 local runs at four
-processors still failed, none from `setValid`. The rest is the same
+bytes at every length to 80 rows. That removed the allocation from the plan's method: 7 of 55
+local runs at four processors still failed, none from `setValid`. The rest is the same
 `ofAddress` call in the prologue of the masked epilogue `epilogueDense0`, which this kernel's
 `NarrowLane` index runs on every batch (a kernel that converts between lanes stops its loop one
 long lane group early), so the epilogue cannot return before mapping its segments. A last fix,

@@ -49,15 +49,14 @@ import org.apache.spark.sql.catalyst.expressions.codegen.varka.VarkaVectorIR.Tab
  * spill is the thread's own {@code int[]}.
  *
  * <p>"Warmed" means C2 has compiled every method a batch runs, which is a matter of time and not
- * of batch count: the kernel's dense loop, its epilogue and its {@code run} are compiled one after
- * the other off the batch's thread, and on a runner of four cores a loop of a fixed number of
- * batches can end while the epilogue still runs as C1 code, which boxes 80 bytes a batch (the
- * failure CI showed, reproduced locally at four processors with {@code -XX:+PrintCompilation}:
- * the last round ended before the compile of {@code epilogueDense0} and {@code run} did). So the
- * test drives batches in rounds until a round of 2000 reads zero, up to {@link #WARM_NANOS};
- * the bound on the last round is zero and strict. A class of its own, so in a JVM of its own:
- * the other table-lookup tests run the kernels at 2, 4 and 8 lanes and the compiles of this one
- * should see this kernel's profile alone.
+ * of batch count, so the test drives batches in rounds until a round of 2000 reads zero, up to
+ * {@link #WARM_NANOS}; the bound on the last round is zero and strict. Time is not the whole of
+ * it: the segments {@code ofAddress} makes are removed by escape analysis only where C2 inlined
+ * every call around them, and a call site that had no profile when its method was compiled stays
+ * a call for the JVM's life, so a round can read 80 bytes however long the loop runs
+ * (VARKA-772.md section 5). A class of its own, so in a JVM of its own: the other table-lookup
+ * tests run the kernels at 2, 4 and 8 lanes and the compiles of this one should see this
+ * kernel's profile alone.
  */
 @VarkaSuite(ownJvm = true)
 public final class VarkaTableLookupAllocationSuite {

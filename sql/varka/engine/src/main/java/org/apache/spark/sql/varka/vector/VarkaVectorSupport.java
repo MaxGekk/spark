@@ -57,9 +57,12 @@ public final class VarkaVectorSupport {
   /**
    * All of memory as one segment, for the few writes whose size the caller derives from its own
    * arguments and checks (under {@link #SANITIZE}) against the registered buffers: unlike
-   * {@link #ofAddress} it makes no object a batch.
+   * {@link #ofAddress} it makes no object a batch. A class of its own, so that the restricted
+   * {@code reinterpret} runs on the first such write and not when this class loads.
    */
-  private static final MemorySegment ALL_MEMORY = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
+  private static final class AllMemory {
+    static final MemorySegment SEGMENT = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
+  }
 
   private VarkaVectorSupport() {}
 
@@ -658,12 +661,14 @@ public final class VarkaVectorSupport {
 
   /**
    * {@link #setValid} on the bitmap at {@code addr} of {@code nominal} bytes, through no segment
-   * of its own: {@link #ALL_MEMORY} is one object for the JVM, so no batch allocates, whatever
-   * C2 inlined. The segment form needs C2 to remove two segments a batch ({@code ofAddress}'s and
-   * {@code setValid}'s slice), which it does only if it inlines every call between them, and
-   * a call site that ran only in C1's unprofiled tier when the plan's method was compiled is
-   * not inlined: a warmed kernel then allocated 80 bytes a batch for the JVM's life (VARKA-772,
-   * on a four-core runner). The bytes written are {@code setValid}'s.
+   * of its own: {@link AllMemory#SEGMENT} is one object for the JVM, so no batch allocates,
+   * whatever C2 inlined. The segment form needs C2 to remove two segments a batch
+   * ({@code ofAddress}'s and {@code setValid}'s slice), which it does only if it inlines every
+   * call between them, and a call site that ran only in C1's unprofiled tier when the plan's
+   * method was compiled is not inlined: a warmed kernel then allocated 80 bytes a batch for the
+   * JVM's life (VARKA-772, on a four-core runner). The bytes written are {@code setValid}'s, and
+   * no more than {@code nominal} (a bitmap of {@code rows} rows is {@code (rows + 7) / 8}
+   * bytes), but the segment does not check it: that check is the one {@link #SANITIZE} runs.
    */
   private static void setValidAt(long addr, long nominal, int rows) {
     if (SANITIZE) {
@@ -672,14 +677,14 @@ public final class VarkaVectorSupport {
     int wholeBytes = rows >>> 3;
     int i = 0;
     for (; i + Long.BYTES <= wholeBytes; i += Long.BYTES) {
-      ALL_MEMORY.set(UNALIGNED_LONG, addr + i, -1L);
+      AllMemory.SEGMENT.set(UNALIGNED_LONG, addr + i, -1L);
     }
     for (; i < wholeBytes; i++) {
-      ALL_MEMORY.set(ValueLayout.JAVA_BYTE, addr + i, (byte) 0xFF);
+      AllMemory.SEGMENT.set(ValueLayout.JAVA_BYTE, addr + i, (byte) 0xFF);
     }
     int tail = rows & 7;
     if (tail != 0) {
-      ALL_MEMORY.set(ValueLayout.JAVA_BYTE, addr + wholeBytes, (byte) ((1 << tail) - 1));
+      AllMemory.SEGMENT.set(ValueLayout.JAVA_BYTE, addr + wholeBytes, (byte) ((1 << tail) - 1));
     }
   }
 
