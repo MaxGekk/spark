@@ -105,16 +105,37 @@ zero, for up to 30 seconds. A first version with six rounds failed on CI one run
 (80 B a batch; Intel Xeon 8573C and AMD EPYC 9V74 runners of four cores) and, at
 `-XX:ActiveProcessorCount=4` with `-XX:+PrintCompilation`, locally one run in six: the last round
 ended while `epilogueDense0` and `run` were still queued for C2. **That explanation is refuted
-for Intel.** With the rounds loop the forced `GATHER` form still read exactly 160000 B (80 B a
+for Intel**: with the rounds loop the forced `GATHER` form still read exactly 160000 B (80 B a
 batch, every batch) after 30 seconds on an Intel Xeon Platinum 8370C of four cores (Build run
-49946798281), so it is not warm-up. The cause is not found: 80 B is an `int[16]` or a
-`double[8]` once a batch, and the local laptop (AMD, AVX-512 ISA) reads 0. HotSpot's source
-(`vectorIntrinsics.cpp` `inline_vector_gather_scatter`, `x86.ad` `LoadVectorGather`) has no Intel
-term: both need `UseAVX >= 2` and an int index vector of the same lane count. A local run
-forced to C1 only allocates far more than 80 B, so a C1 epilogue is not the reading either. The
-test's failure message now carries a JFR `jdk.ObjectAllocationSample` summary of 2000 further
-batches (top frames and classes) and the host's lane count, so the next CI failure names the
-allocation; the assertion stays exactly 0. The fix waits on that reading.
+49946798281), so it is not warm-up, and it is not the spill either: with the thread's own array
+in place the 80 B stayed.
+
+The cause, found locally with `-XX:ActiveProcessorCount=4` (the laptop reads 512-bit vectors
+too, and failed one run in two to four; with the matrix harness's defaults, memory sanitizer on): a
+JFR `jdk.ObjectAllocationSample` of a failing run, at a stack depth of 96 and a throttle high
+enough to see 80 B a batch, names `NativeMemorySegmentImpl` allocated from
+`VarkaVectorSupport.setValid` (`asSlice`) and `ofAddress` (`reinterpret`), both called from
+`prepareOutputValidity`, which every kernel's `run` calls; nothing from the gather. They are
+two segment objects a batch (2 x 40 B), which C2 removes by escape analysis only if it inlines
+every call between their making and their last use. With `-XX:CompileCommand=PrintInlining` the
+failing runs show `asSlice` and `checkValidState` in `setValid` and `ofAddress` in a body's
+prologue as "failed to inline: low call site frequency": the plan's method was compiled by C2
+within about 15 ms of reaching C1's profiled tier, so its callees' call sites had almost no
+profile, and a compiled method keeps what it inlined for the JVM's life. A four-core runner
+compiles in the order that leaves such a gap often, which is why the 256-bit runs passed by luck
+and not by design. The width matters only through the compile queue's length.
+
+What this part does about it: `prepareOutputValidity`'s fill step no longer maps a segment, it
+writes the bytes of `setValid` through one static all-memory segment (`setValidAt`), which no
+inlining decision can make allocate; `VarkaVectorSupportSetValidTest` holds it to `setValid`'s
+bytes at every length to 80 rows. That removed the allocation from the plan's method: 7 of 55 local runs at four
+processors still failed, none from `setValid`. The rest is the same
+`ofAddress` call in the prologue of the masked epilogue `epilogueDense0`, which this kernel's
+`NarrowLane` index runs on every batch (a kernel that converts between lanes stops its loop one
+long lane group early), so the epilogue cannot return before mapping its segments. A last fix,
+emitting `MemorySegment.ofAddress(addr).reinterpret(bytes)` (a method of six bytes and a method
+the JDK forces to inline) in the emitted bodies, with the sanitizer's check beside it, is the
+way left; it changes every body's prologue and is not made here.
 The registry suites (`git grep -l -E 'getPermittedSubclasses|a node type was
 added' sql/catalyst/src/test`) and the push check's R1 name the record.
 

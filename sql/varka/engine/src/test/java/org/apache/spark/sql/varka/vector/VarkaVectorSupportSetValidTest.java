@@ -82,4 +82,26 @@ public class VarkaVectorSupportSetValidTest {
       }
     }
   }
+
+  /** The plan's fill step writes by address, through no segment of its own (VARKA-772); it must
+   *  write what setValid writes, and nothing past the bitmap, at every length. */
+  @Test
+  public void thePlanFillStepWritesWhatSetValidWrites() {
+    try (Arena arena = Arena.ofConfined()) {
+      for (int rows = 0; rows <= 80; rows++) {
+        int bitmapBytes = (rows + 7) / 8;
+        MemorySegment viaPlan = arena.allocate(bitmapBytes + 1L, 8);
+        MemorySegment viaSetValid = arena.allocate(bitmapBytes + 1L, 8);
+        viaPlan.fill((byte) 0x5A);
+        viaSetValid.fill((byte) 0x5A);
+        VarkaVectorSupport.prepareOutputValidity(new long[] {viaPlan.address()}, new long[0],
+            new int[0], String.valueOf(VarkaVectorSupport.PLAN_FILL), rows);
+        VarkaVectorSupport.setValid(viaSetValid.asSlice(0L, bitmapBytes), rows);
+        for (int b = 0; b <= bitmapBytes; b++) {
+          assertEquals(viaSetValid.get(ValueLayout.JAVA_BYTE, b),
+              viaPlan.get(ValueLayout.JAVA_BYTE, b), "byte " + b + " differs at rows=" + rows);
+        }
+      }
+    }
+  }
 }

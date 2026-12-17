@@ -54,6 +54,13 @@ public final class VarkaVectorSupport {
   private static final ValueLayout.OfInt UNALIGNED_INT = ValueLayout.JAVA_INT_UNALIGNED;
   private static final ValueLayout.OfLong UNALIGNED_LONG = ValueLayout.JAVA_LONG_UNALIGNED;
 
+  /**
+   * All of memory as one segment, for the few writes whose size the caller derives from its own
+   * arguments and checks (under {@link #SANITIZE}) against the registered buffers: unlike
+   * {@link #ofAddress} it makes no object a batch.
+   */
+  private static final MemorySegment ALL_MEMORY = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
+
   private VarkaVectorSupport() {}
 
   /**
@@ -616,7 +623,7 @@ public final class VarkaVectorSupport {
       switch (step) {
         case PLAN_ZERO -> zero(ofAddress(dstValidity[o], nominal));
         case PLAN_ZERO_WORDS -> zero(ofAddress(dstValidity[o], ((rows + 63L) / 64) * 8));
-        case PLAN_FILL -> setValid(ofAddress(dstValidity[o], nominal), rows);
+        case PLAN_FILL -> setValidAt(dstValidity[o], nominal, rows);
         case PLAN_COPY -> {
           int c = plan.charAt(at++);
           copyColumnValidity(ofAddress(dstValidity[o], nominal), srcValidity[c], nullCounts[c],
@@ -646,6 +653,33 @@ public final class VarkaVectorSupport {
         default -> throw new IllegalArgumentException(
             "unknown output plan step '" + step + "' for output " + o);
       }
+    }
+  }
+
+  /**
+   * {@link #setValid} on the bitmap at {@code addr} of {@code nominal} bytes, through no segment
+   * of its own: {@link #ALL_MEMORY} is one object for the JVM, so no batch allocates, whatever
+   * C2 inlined. The segment form needs C2 to remove two segments a batch ({@code ofAddress}'s and
+   * {@code setValid}'s slice), which it does only if it inlines every call between them, and
+   * a call site that ran only in C1's unprofiled tier when the plan's method was compiled is
+   * not inlined: a warmed kernel then allocated 80 bytes a batch for the JVM's life (VARKA-772,
+   * on a four-core runner). The bytes written are {@code setValid}'s.
+   */
+  private static void setValidAt(long addr, long nominal, int rows) {
+    if (SANITIZE) {
+      MemorySanitizerBridge.check(addr, nominal);
+    }
+    int wholeBytes = rows >>> 3;
+    int i = 0;
+    for (; i + Long.BYTES <= wholeBytes; i += Long.BYTES) {
+      ALL_MEMORY.set(UNALIGNED_LONG, addr + i, -1L);
+    }
+    for (; i < wholeBytes; i++) {
+      ALL_MEMORY.set(ValueLayout.JAVA_BYTE, addr + i, (byte) 0xFF);
+    }
+    int tail = rows & 7;
+    if (tail != 0) {
+      ALL_MEMORY.set(ValueLayout.JAVA_BYTE, addr + wholeBytes, (byte) ((1 << tail) - 1));
     }
   }
 
