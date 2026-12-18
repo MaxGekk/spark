@@ -100,20 +100,21 @@ public final class VarkaMathPortsTogetherSuite {
   private record Variant(String name, String sql, List<MathFn> functions) {}
 
   /**
-   * The haversine query with {@code sinh} of a latitude and {@code exp} of a longitude added as
-   * terms (scaled so that ordinary rows stay finite), which holds all five functions; the
-   * haversine query alone; and the same terms with the {@code sin}, {@code cos} and
-   * {@code atan2} of the haversine replaced by the two hyperbolic terms, to see each function's
-   * size beside the others.
+   * Three trees: the haversine query with {@code sinh} of a latitude and {@code exp} of a
+   * longitude added as terms, which holds all five functions (the terms are scaled so that
+   * ordinary rows stay in their main windows); the haversine query alone ({@code sin},
+   * {@code cos} and {@code atan2}); and the haversine term {@code a} with the two added terms
+   * ({@code sinh}, {@code exp}, {@code sin} and {@code cos}, no {@code atan2}), to see each
+   * function's size beside the others.
    */
   private static final List<Variant> VARIANTS = List.of(
       new Variant("haversine with sinh and exp",
-          HAVERSINE + " + sinh(la1 / 4.0D) + exp(lo1 / 100.0D)",
+          HAVERSINE + " + sinh(la1 * 4.0D) + exp(lo1)",
           List.of(MathFn.SINH, MathFn.EXP, MathFn.SIN, MathFn.COS, MathFn.ATAN2)),
       new Variant("haversine", HAVERSINE,
           List.of(MathFn.SIN, MathFn.COS, MathFn.ATAN2)),
       new Variant("haversine's sin and cos with sinh and exp",
-          "sqrt" + A + " + sinh(la1 / 4.0D) + exp(lo1 / 100.0D)",
+          "sqrt" + A + " + sinh(la1 * 4.0D) + exp(lo1)",
           List.of(MathFn.SINH, MathFn.EXP, MathFn.SIN, MathFn.COS)));
 
   /**
@@ -127,7 +128,17 @@ public final class VarkaMathPortsTogetherSuite {
         .withCse(true).withValidityByWidth(true)
         .withMathPortSinh(false).withMathPortExp(false).withMathPortSin(false)
         .withMathPortCos(false).withMathPortAtan2(false).withMathPortDispatch(false);
-    return Lane.emitLanes(base, Lane.DOUBLE) == 0 ? base.withLanesOverride(0) : base;
+    // At one or two baked lanes the compiler keeps the call (two 64-bit lanes box), so the
+    // forms below are asserted at the host's lanes or at more.
+    boolean fewLanes = base.lanesOverride() == 1 || base.lanesOverride() == 2;
+    return fewLanes || Lane.emitLanes(base, Lane.DOUBLE) == 0 ? base.withLanesOverride(0) : base;
+  }
+
+  /** The gates the compiler's forms need: a baked lane count and 64-bit masks that do not box. */
+  private static void assumeTheFormsAreBuilt() {
+    assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
+    assumeTrue(!VarkaKernelPlan.twoLaneMasksFallBack(VarkaHostIsa.host()),
+        "the compiler keeps the call where 64-bit masks fall back");
   }
 
   /** The five own flags on. */
@@ -207,7 +218,7 @@ public final class VarkaMathPortsTogetherSuite {
   private static long[] edges() {
     var list = new ArrayList<Long>();
     // sin and cos: 2^-252, the tiny arms, the 90112 end of the main window; sinh: 22 and 2^-28
-    // (operands are scaled by 1/4 and 1/100 in the tree, so these also land its edges); exp:
+    // (operands are scaled by 4 in the tree, so these also land its edges); exp:
     // overflow and underflow.
     double[] centers = {0.0, 0x1p-252, 0x1p-28, 1.0, Math.PI / 2, Math.PI, 22.0, 88.0, 709.78,
         -745.13, 90112.0, 360448.0, 1e10, 0x1p100, Double.MIN_NORMAL, Double.MIN_VALUE,
@@ -241,14 +252,16 @@ public final class VarkaMathPortsTogetherSuite {
     };
   }
 
-  private static long ordinary(SplittableRandom rnd) {
-    return Double.doubleToRawLongBits(rnd.nextDouble(-3.2, 3.2));
+  /** Latitudes in {@code [-pi/2, pi/2)} (columns 0 and 2) and longitudes in {@code [-pi, pi)}. */
+  private static long ordinary(int column, SplittableRandom rnd) {
+    double range = column % 2 == 0 ? Math.PI / 2 : Math.PI;
+    return Double.doubleToRawLongBits(rnd.nextDouble(-range, range));
   }
 
   private static long draw(Shape shape, int row, int column, SplittableRandom rnd) {
     return switch (shape) {
-      case ORDINARY -> ordinary(rnd);
-      case ONE_IN_64 -> rnd.nextInt(64) == 0 ? special(rnd) : ordinary(rnd);
+      case ORDINARY -> ordinary(column, rnd);
+      case ONE_IN_64 -> rnd.nextInt(64) == 0 ? special(rnd) : ordinary(column, rnd);
       case EVERY_ROW_SPECIAL -> special(rnd);
       case ANY_BITS -> rnd.nextLong();
       case EDGES -> EDGES[(row * 7 + column * 13 + row / EDGES.length) % EDGES.length];
@@ -265,7 +278,7 @@ public final class VarkaMathPortsTogetherSuite {
 
   /**
    * The mismatches of the kernel built under {@code options} against the row engine over every
-   * input class, with a null in column {@code row % 5 == 3} of one batch in four; the first few
+   * input class, with a null in column {@code row % 5 == 3} of every other batch; the first few
    * are named in {@code firstFew}. Two NaNs agree where the payload is open
    * ({@link VarkaSameAnswer.Level#ROW}): the row engine's adds and the vector's may pass a
    * different operand's payload on.
@@ -287,7 +300,7 @@ public final class VarkaMathPortsTogetherSuite {
     try (Arena arena = Arena.ofConfined()) {
       for (Shape shape : Shape.values()) {
         for (int b = 0; b < batches; b++) {
-          boolean nulls = b % 4 == 3;
+          boolean nulls = b % 2 == 1;
           long[][] xs = new long[ATTRIBUTES.size()][BATCH];
           Col[] cols = new Col[xs.length];
           for (int c = 0; c < xs.length; c++) {
@@ -401,7 +414,7 @@ public final class VarkaMathPortsTogetherSuite {
   @DisplayName("sinh, exp, sin, cos and atan2 in haversine-shaped trees are finishes under "
       + "mathPortDispatch where the tree fits the method budget, and decline naming it where not")
   void dispatchBuildsEveryFinishWhereTheBudgetAllows() {
-    assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
+    assumeTheFormsAreBuilt();
     int fused = 0;
     for (Variant v : VARIANTS) {
       for (var entry : configurations().entrySet()) {
@@ -430,7 +443,7 @@ public final class VarkaMathPortsTogetherSuite {
   @DisplayName("with the method budget raised, the five ports in one tree are all finishes "
       + "under mathPortDispatch, with and without the own flags")
   void aRaisedBudgetBuildsAllFiveFinishes() {
-    assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
+    assumeTheFormsAreBuilt();
     Variant all = VARIANTS.get(0);
     for (boolean own : new boolean[] {false, true}) {
       VarkaEmitOptions options = raised(own);
@@ -451,7 +464,7 @@ public final class VarkaMathPortsTogetherSuite {
   @DisplayName("every haversine-shaped tree that fuses answers the row engine's bits, at the "
       + "defaults, under mathPortDispatch and under it with the own flags")
   void fusedTreesAnswerTheRowEngineBitForBit() {
-    assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
+    assumeTheFormsAreBuilt();
     int bad = 0;
     int ran = 0;
     var firstFew = new ArrayList<String>();
@@ -477,7 +490,7 @@ public final class VarkaMathPortsTogetherSuite {
   @DisplayName("the five ports in one tree, over the method budget and so interpreted, answer "
       + "the row engine's bits under mathPortDispatch")
   void theFiveFinishesInOneTreeAnswerTheRowEngineBitForBit() {
-    assumeTrue(VarkaMathPort.bakesCallLanes(portBase()), "no baked double lane count");
+    assumeTheFormsAreBuilt();
     Variant all = VARIANTS.get(0);
     int bad = 0;
     var firstFew = new ArrayList<String>();

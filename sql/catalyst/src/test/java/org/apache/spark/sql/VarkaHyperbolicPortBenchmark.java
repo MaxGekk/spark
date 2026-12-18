@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -2187,6 +2188,10 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
           // class compiled by OSR (VARKA-716), and only settled code is held to StrictMath.
           b.fill(fnClasses.get(0));
           SettleResult callResult = call == null ? null : settleCall(call, passes);
+          if (callResult != null) {
+            require(callResult.settled(), name + ", " + fnClasses.get(0).label()
+                + ": the per-lane call arm did not settle: " + callResult.text());
+          }
           SettleResult portResult = settle(port, passes);
           KernelDrive emitted = emittedDrives.get(fn);
           SettleResult emittedResult = emitted == null ? null : settle(emitted, passes);
@@ -2527,29 +2532,46 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
   }
 
   /**
-   * Settles a per-lane call arm on its drive times alone, with C2 idle. The call's loop is small
-   * (184 bytes for {@code sin}), so once the drive is hot C2 compiles the drive with the
-   * kernel's {@code run}, {@code runDense} and loop inlined, and the loop keeps no standard C2
-   * version of its own (the one it had was marked for deoptimization, with the Vector API's
-   * memory-segment code, after the call arm first settled; a dry run's PrintCompilation shows
-   * it); the tier witness reads the code a
-   * kernel's class holds and the inlining inside that class only, so it reads the loop as not
-   * C2 and waits for a compile that never comes. The drive itself runs at C2's speed. {@code
-   * sin}'s window class did not settle in 30 s that way, on the EPYC 7763 (run 50242009682) and
-   * on the laptop, and {@code exp}'s every-row-special class on the EPYC 9V45 (m10 item 145)
-   * is the same state. The port arms' loops are over 325 bytes, which C2 does not inline into a
-   * hot caller, so they are settled on the code list.
+   * Settles a per-lane call arm without requiring its loop to have C2 code of its own. The call's
+   * loop is small (184 bytes for {@code sin}), so once the drive is hot C2 compiles the drive
+   * with the kernel's {@code run}, {@code runDense} and loop inlined into it. The loop then
+   * keeps no standard C2 version, and the tier witness, which reads the code a kernel's class
+   * holds and the inlining inside that class only, reads it as not C2 and waits for a compile
+   * that never comes, while the drive runs at C2's speed. The arm settles when its drives are
+   * steady with C2 idle and no loop method of the kernel is C1 code (levels 1 to 3), which would
+   * be a slower baseline: a loop with no code of its own is inlined, one at level 4 is C2's.
+   * {@code sin}'s window class did not settle in 30 s without this, on the EPYC 7763 (run
+   * 50242009682) and on the laptop, and {@code exp}'s every-row-special class on the EPYC 9V45
+   * (m10 item 145) is the same state. The port arms' loops are over 325 bytes, which C2 does not
+   * inline into a hot caller, so they are settled on the code list.
    */
   private static SettleResult settleCall(KernelDrive drive, int passes) {
-    SettleResult r = settle(drive, passes, false);
-    return r.settled() && r.text().contains("=false")
-        ? new SettleResult(true, r.text() + "; a loop read as not C2 is a version the witness "
-            + "does not count (on-stack) or is inlined into the harness's drive, and the drive "
-            + "times are steady with C2 idle")
+    Set<String> loops = VarkaEmitterTestSupport.loopLevels(drive.kernel.getClass()).keySet();
+    TierState t = driveSettle(drive, passes, false);
+    SettleResult r = result(t);
+    if (!t.settled()) {
+      return r;
+    }
+    boolean c1Loop = loops.stream().anyMatch(m -> {
+      int level = t.kernelLevels().getOrDefault(m, 0);
+      return level >= 1 && level <= 3;
+    });
+    if (c1Loop) {
+      return new SettleResult(false, "not settled: a loop of the call kernel is C1 code, "
+          + "steady but slower than C2's; " + r.text());
+    }
+    return t.loopsC2().containsValue(false)
+        ? new SettleResult(true, r.text() + "; a loop read as not C2 has no code of its own, "
+            + "inlined into the harness's drive, or is an on-stack version, and the drives are "
+            + "steady with C2 idle")
         : r;
   }
 
   private static SettleResult settle(KernelDrive drive, int passes, boolean c2Required) {
+    return result(driveSettle(drive, passes, c2Required));
+  }
+
+  private static TierState driveSettle(KernelDrive drive, int passes, boolean c2Required) {
     Class<?> kernelClass = drive.kernel.getClass();
     var s = new Settle(kernelClass, VarkaEmitterTestSupport.loopLevels(kernelClass).keySet(),
         Map.of(), () -> {
@@ -2558,7 +2580,10 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
           }
         },
         new Settle.Bounds(MIN_WARM_DRIVES, STEADY_FRACTION, WARM_WAIT_MILLIS), c2Required);
-    TierState t = Settle.drive(s);
+    return Settle.drive(s);
+  }
+
+  private static SettleResult result(TierState t) {
     // A skipped arm is not timed, so drop the settle's "timed as it is" clause: it would tell a
     // reader the number is in a table the arm is not in.
     String why = t.why().replace("; timed as it is)", ")");
