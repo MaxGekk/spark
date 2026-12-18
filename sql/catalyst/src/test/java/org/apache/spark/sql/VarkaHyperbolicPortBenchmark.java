@@ -2186,7 +2186,7 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
           // Settle both kernels before the check: a port has answered wrong bits while its
           // class compiled by OSR (VARKA-716), and only settled code is held to StrictMath.
           b.fill(fnClasses.get(0));
-          SettleResult callResult = call == null ? null : settle(call, passes);
+          SettleResult callResult = call == null ? null : settleCall(call, passes);
           SettleResult portResult = settle(port, passes);
           KernelDrive emitted = emittedDrives.get(fn);
           SettleResult emittedResult = emitted == null ? null : settle(emitted, passes);
@@ -2217,10 +2217,18 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
             // That is a warm-up cost, not the steady code's allocation the reading is of.
             if (in != fnClasses.get(0)) {
               b.fill(in);
+              // The timed run requires the call arm to settle on every class, so the dry run
+              // does too, and says how each class's settle ended.
               if (call != null) {
-                settle(call, passes);
+                SettleResult again = settleCall(call, passes);
+                System.out.println("dry run, tier of the " + name + " kernel, " + pair[0].form()
+                    + ", " + in.label() + ": " + again.text());
+                require(again.settled(), name + ", " + in.label()
+                    + ": the per-lane call arm did not settle: " + again.text());
               }
-              settle(port, passes);
+              SettleResult again = settle(port, passes);
+              System.out.println("dry run, tier of the " + name + " kernel, " + pair[1].form()
+                  + ", " + in.label() + ": " + again.text());
             }
             int differ = checkBits(fn, sparks.get(f), b, call, port, shape,
                 portResult.settled(), emitted, in);
@@ -2417,9 +2425,10 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
     // Settle before timing: a rate printed for code C2 has not compiled is noise. The check
     // waits for the settle because a port has answered wrong bits while its class compiled by
     // OSR (VARKA-716), and only settled code is held to StrictMath. The per-lane call is the
-    // harness's own and must settle; the port may be declined by a host fact, and then its arm
+    // harness's own and must settle, on its drive times (settleCall says why not on the code
+    // list); the port may be declined by a host fact, and then its arm
     // is left out with a line saying so rather than a number that reads as equal.
-    SettleResult callResult = call == null ? null : settle(call, passes);
+    SettleResult callResult = call == null ? null : settleCall(call, passes);
     SettleResult portResult = settle(port, passes);
     if (callResult != null) {
       require(callResult.settled(), name + ", " + in.label()
@@ -2514,6 +2523,33 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
 
   /** Drives the kernel until the tier witness reads every dense loop as C2 code. */
   private static SettleResult settle(KernelDrive drive, int passes) {
+    return settle(drive, passes, true);
+  }
+
+  /**
+   * Settles a per-lane call arm on its drive times alone, with C2 idle. The call's loop is small
+   * (184 bytes for {@code sin}), so once the drive is hot C2 compiles the drive with the
+   * kernel's {@code run}, {@code runDense} and loop inlined, and the loop keeps no standard C2
+   * version of its own (the one it had was marked for deoptimization, with the Vector API's
+   * memory-segment code, after the call arm first settled; a dry run's PrintCompilation shows
+   * it); the tier witness reads the code a
+   * kernel's class holds and the inlining inside that class only, so it reads the loop as not
+   * C2 and waits for a compile that never comes. The drive itself runs at C2's speed. {@code
+   * sin}'s window class did not settle in 30 s that way, on the EPYC 7763 (run 50242009682) and
+   * on the laptop, and {@code exp}'s every-row-special class on the EPYC 9V45 (m10 item 145)
+   * is the same state. The port arms' loops are over 325 bytes, which C2 does not inline into a
+   * hot caller, so they are settled on the code list.
+   */
+  private static SettleResult settleCall(KernelDrive drive, int passes) {
+    SettleResult r = settle(drive, passes, false);
+    return r.settled() && r.text().contains("=false")
+        ? new SettleResult(true, r.text() + "; a loop read as not C2 is a version the witness "
+            + "does not count (on-stack) or is inlined into the harness's drive, and the drive "
+            + "times are steady with C2 idle")
+        : r;
+  }
+
+  private static SettleResult settle(KernelDrive drive, int passes, boolean c2Required) {
     Class<?> kernelClass = drive.kernel.getClass();
     var s = new Settle(kernelClass, VarkaEmitterTestSupport.loopLevels(kernelClass).keySet(),
         Map.of(), () -> {
@@ -2521,7 +2557,7 @@ public class VarkaHyperbolicPortBenchmark extends VarkaBenchmarkBase {
             drive.driveChecked();
           }
         },
-        new Settle.Bounds(MIN_WARM_DRIVES, STEADY_FRACTION, WARM_WAIT_MILLIS), true);
+        new Settle.Bounds(MIN_WARM_DRIVES, STEADY_FRACTION, WARM_WAIT_MILLIS), c2Required);
     TierState t = Settle.drive(s);
     // A skipped arm is not timed, so drop the settle's "timed as it is" clause: it would tell a
     // reader the number is in a table the arm is not in.
