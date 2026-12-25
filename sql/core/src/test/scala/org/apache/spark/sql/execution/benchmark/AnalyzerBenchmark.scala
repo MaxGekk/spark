@@ -114,11 +114,61 @@ object AnalyzerBenchmark extends SqlBasedBenchmark {
     }
   }
 
+  private def probe(name: String, sql: String): Unit = {
+    def once(): Unit = {
+      val plan = spark.sessionState.sqlParser.parsePlan(sql)
+      new QueryExecution(spark.asInstanceOf[classic.SparkSession], plan).analyzed
+    }
+    val warm = System.nanoTime() + 8000000000L
+    while (System.nanoTime() < warm) once()
+    val main = Thread.currentThread()
+    val leaf = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
+    val within = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
+    @volatile var on = true
+    var samples = 0
+    val sampler = new Thread(() => while (on) {
+      Thread.sleep(5)
+      val st = main.getStackTrace.map(e => e.getClassName + "." + e.getMethodName)
+      if (st.nonEmpty) {
+        samples += 1
+        leaf(st.head) += 1
+        st.distinct.foreach(m => within(m) += 1)
+      }
+    })
+    sampler.setDaemon(true)
+    val start = System.nanoTime()
+    sampler.start()
+    var n = 0
+    while (System.nanoTime() - start < 6000000000L) { once(); n += 1 }
+    val us = (System.nanoTime() - start) / 1000 / n
+    on = false
+    sampler.join()
+    // scalastyle:off println
+    println(s"PROBE $name $us us a query, $samples samples")
+    leaf.toSeq.sortBy(-_._2).take(12).foreach { case (m, c) => println(s"PROBE $name leaf $c $m") }
+    within.toSeq.sortBy(-_._2).take(110).foreach { case (m, c) =>
+      println(s"PROBE $name within $c $m")
+    }
+    // scalastyle:on println
+  }
+
   override def runBenchmarkSuite(mainArgs: Array[String]): Unit = {
     setupTables()
-    cloneCostBenchmark()
-    withSQLConf(SQLConf.ANALYZER_SINGLE_PASS_RESOLVER_ENABLED_TENTATIVELY.key -> "false") {
-      analysisBenchmark()
+    // scalastyle:off println
+    println("PROBE args " +
+      java.lang.management.ManagementFactory.getRuntimeMXBean.getInputArguments)
+    println("PROBE testing " + org.apache.spark.util.Utils.isTesting)
+    Seq("spark.sql.planChangeValidation", "spark.sql.planChangeLog.level",
+      "spark.sql.lightweightPlanChangeValidation",
+      "spark.sql.analyzer.singlePassResolver.dualRunWithLegacy",
+      "spark.sql.analyzer.singlePassResolver.enabledTentatively").foreach { k =>
+      println(s"PROBE conf $k " + scala.util.Try(spark.conf.get(k)))
+    }
+    // scalastyle:on println
+    val key = SQLConf.ANALYZER_SINGLE_PASS_RESOLVER_ENABLED_TENTATIVELY.key
+    withSQLConf(key -> "false") { probe("wide", queries(2)._2) }
+    withSQLConf(key -> "false", SQLConf.PLAN_CHANGE_VALIDATION.key -> "false") {
+      probe("wideNoValidation", queries(2)._2)
     }
   }
 }
