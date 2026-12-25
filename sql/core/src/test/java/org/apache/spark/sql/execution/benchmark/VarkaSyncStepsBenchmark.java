@@ -26,6 +26,7 @@ import org.apache.spark.sql.VarkaBenchmark;
  */
 public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
 
+  private static final int SHORT = Integer.getInteger("steps.short", 1);
   private static final int[] SIZES = {1_000};
 
   private static void cacheDates(SparkSession session) {
@@ -74,29 +75,39 @@ public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
       cacheDates(baseline);
       cacheDates(varka);
       String tiny = "select date_add(d, 3) from dates_1000";
-      for (int q = 0; q < 1_500; q++) {
+      for (int q = 0; q < 1_500 / SHORT; q++) {
         noop(baseline.sql(tiny));
         noop(varka.sql(tiny));
       }
-      var jsc = org.apache.spark.api.java.JavaSparkContext.fromSparkContext(
-          baseline.sparkContext());
-      var numbers = jsc.parallelize(java.util.List.of(1, 2, 3), 1);
-      perQuery(baseline, varka, "a bare job", 100, tiny, (s, q) -> numbers.count());
-      perQuery(baseline, varka, "a broadcast", 100, tiny,
-          (s, q) -> jsc.broadcast(new int[1000]).destroy());
-      perQuery(baseline, varka, "a job over the cached batch", 100, tiny,
-          (s, q) -> s.table("dates_1000").queryExecution().toRdd().count());
       var ready = java.util.Map.of(baseline, baseline.sql(tiny).queryExecution().toRdd(),
           varka, varka.sql(tiny).queryExecution().toRdd());
-      perQuery(baseline, varka, "a planned query", 100, tiny, (s, q) -> ready.get(s).count());
-      perQuery(baseline, varka, "a query, counted", 100, tiny,
+      perQuery(baseline, varka, "a query, counted", 100 / SHORT, tiny,
           (s, q) -> s.sql(q).queryExecution().toRdd().count());
-      perQuery(baseline, varka, "a query, written", 100, tiny, (s, q) -> noop(s.sql(q)));
-      profile("bare", 3_000, () -> numbers.count());
-      profile("noop", 2_000, () -> noop(varka.sql(tiny)));
+      for (int round = 0; round < 2; round++) {
+        profile("planned", 1_500 / SHORT, () -> ready.get(varka).count());
+        profile("analyzed", 1_500 / SHORT, () -> varka.sql(tiny));
+        profile("counted", 1_500 / SHORT, () -> varka.sql(tiny).queryExecution().toRdd().count());
+      }
     } finally {
       baseline.stop();
       varka.stop();
+    }
+  }
+
+  /** The runner drops what a benchmark prints, and keeps this directory. */
+  private static void emit(String format, Object... args) {
+    try {
+      var dir = java.nio.file.Path.of(
+          java.util.Objects.requireNonNullElse(System.getenv("GITHUB_WORKSPACE"), "/tmp/m9x/steps2"),
+          "target", "pair");
+      java.nio.file.Files.createDirectories(dir);
+      java.nio.file.Files.writeString(
+          dir.resolve("profile-" + org.apache.spark.SparkBuildInfo.spark_revision() + "-"
+              + ProcessHandle.current().pid() + ".txt"),
+          String.format(format, args), java.nio.file.StandardOpenOption.CREATE,
+          java.nio.file.StandardOpenOption.APPEND);
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
     }
   }
 
@@ -116,7 +127,7 @@ public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
   private static void top(String what, java.util.Map<String, Integer> counts, int n, int all) {
     counts.entrySet().stream()
         .sorted(java.util.Map.Entry.<String, Integer>comparingByValue().reversed()).limit(n)
-        .forEach(e -> System.out.printf("PROFILE %s %6.2f%% %s%n",
+        .forEach(e -> emit("PROFILE %s %6.2f%% %s%n",
             what, 100.0 * e.getValue() / all, e.getKey()));
   }
 
@@ -144,12 +155,12 @@ public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
       long compiled = jit.getTotalCompilationTime() - jitBefore;
       var after = cpu();
       recording.stop();
-      System.out.printf("PROFILE %s wall %.0f us, process CPU %.0f us, compiler %.0f us a run%n",
+      emit("PROFILE %s wall %.0f us, process CPU %.0f us, compiler %.0f us a run%n",
           name, wall / 1e3 / runs, process / 1e3 / runs, compiled * 1e3 / runs);
       after.forEach((thread, time) -> {
         double us = (time - before.getOrDefault(thread, 0L)) / 1e3 / runs;
         if (us >= 5) {
-          System.out.printf("PROFILE %s cpu %8.0f us %s%n", name, us, thread);
+          emit("PROFILE %s cpu %8.0f us %s%n", name, us, thread);
         }
       });
       var file = java.nio.file.Files.createTempFile("steps", ".jfr");
@@ -176,7 +187,7 @@ public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
           }
         }
       }
-      System.out.println("PROFILE " + name + " samples " + all);
+      emit("PROFILE %s samples %d%n", name, all);
       top(name + " leaf", leaf, 40, Math.max(all, 1));
       top(name + " within", within, 150, Math.max(all, 1));
       java.nio.file.Files.delete(file);
