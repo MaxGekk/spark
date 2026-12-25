@@ -22,6 +22,7 @@ import scala.concurrent.duration._
 import org.apache.spark.benchmark.Benchmark
 import org.apache.spark.sql.classic
 import org.apache.spark.sql.execution.QueryExecution
+import org.apache.spark.sql.internal.SQLConf
 
 /**
  * Benchmark to measure the overhead of cloning the analyzer for transactional query execution.
@@ -113,6 +114,13 @@ object AnalyzerBenchmark extends SqlBasedBenchmark {
   override def runBenchmarkSuite(mainArgs: Array[String]): Unit = {
     setupTables()
     cloneCostBenchmark()
-    analysisBenchmark()
+    Seq("true", "false", "true", "false").foreach { v =>
+      withSQLConf(SQLConf.ANALYZER_SINGLE_PASS_RESOLVER_ENABLED_TENTATIVELY.key -> v) {
+        // scalastyle:off println
+        println(s"PROBE tentatively $v")
+        // scalastyle:on println
+        analysisBenchmark()
+      }
+    }
   }
 }
