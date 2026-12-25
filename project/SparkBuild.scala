@@ -1593,6 +1593,7 @@ object Hive {
     // Hive tests need higher metaspace size
     (Test / javaOptions) := (Test / javaOptions).value.filterNot(_.contains("MaxMetaspaceSize")),
     (Test / javaOptions) += "-XX:MaxMetaspaceSize=2g",
+    (Test / javaOptions) += "-XX:MaxVectorSize=16",
     // SPARK-45265: HivePartitionFilteringSuite addPartitions related tests generate supper long
     // direct sql against derby server, which may cause stack overflow error when derby do sql
     // parsing.
