@@ -64,6 +64,10 @@ public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
 
   @Override
   public void runBenchmarkSuite(String[] mainArgs) {
+    // What production has on both sides: under spark.testing the older Spark runs two analyzers for
+    // a sample of the queries, and the newer one tries the single-pass analyzer first.
+    System.setProperty("spark.sql.analyzer.singlePassResolver.enabledTentatively", "false");
+    System.setProperty("spark.sql.analyzer.singlePassResolver.dualRunWithLegacy", "false");
     stopLeftoverSessions();
     SparkSession baseline = VarkaArrowSessions.createSession(
         "VarkaSyncSteps-baseline", false, false, "local[1]");
@@ -81,8 +85,19 @@ public class VarkaSyncStepsBenchmark extends VarkaSqlBenchmarkBase {
       }
       var ready = java.util.Map.of(baseline, baseline.sql(tiny).queryExecution().toRdd(),
           varka, varka.sql(tiny).queryExecution().toRdd());
+      for (SparkSession s : java.util.List.of(baseline, varka)) {
+        for (String c : java.util.List.of("enabledTentatively", "dualRunWithLegacy")) {
+          String value = s.conf().get("spark.sql.analyzer.singlePassResolver." + c);
+          emit("PROFILE conf %s %s%n", c, value);
+          if (!value.equals("false")) {
+            throw new IllegalStateException(c + " is " + value);
+          }
+        }
+      }
+      perQuery(baseline, varka, "a planned query", 100 / SHORT, tiny, (s, q) -> ready.get(s).count());
       perQuery(baseline, varka, "a query, counted", 100 / SHORT, tiny,
           (s, q) -> s.sql(q).queryExecution().toRdd().count());
+      perQuery(baseline, varka, "a query, written", 100 / SHORT, tiny, (s, q) -> noop(s.sql(q)));
       for (int round = 0; round < 2; round++) {
         profile("planned", 1_500 / SHORT, () -> ready.get(varka).count());
         profile("analyzed", 1_500 / SHORT, () -> varka.sql(tiny));
