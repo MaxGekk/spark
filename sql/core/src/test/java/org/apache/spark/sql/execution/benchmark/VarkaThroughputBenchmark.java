@@ -342,6 +342,8 @@ public class VarkaThroughputBenchmark extends VarkaSqlBenchmarkBase {
     // is the check's price on the cheapest shape that pays it.
     runQueries(baseline, varka, "date_add, column offset (VARKA-56 control)",
         "SELECT date_add(d, i) AS a FROM varka_dates");
+    runQueries(baseline, varka, "year of date_add, column offset",
+        "SELECT year(date_add(d, i)) AS a FROM varka_dates");
     runQueries(baseline, varka, "date + CAST(i AS INTERVAL DAY), bound checked (VARKA-56)",
         "SELECT d + CAST(i AS INTERVAL DAY) AS a FROM varka_dates");
     // VARKA-60's pair, the same A/B shape on add_months' heavier kernel: the month count
