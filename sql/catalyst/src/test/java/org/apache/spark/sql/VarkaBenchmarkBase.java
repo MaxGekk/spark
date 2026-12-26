@@ -76,6 +76,9 @@ public abstract class VarkaBenchmarkBase extends BenchmarkBase {
           + "property");
     }
     List<String> set = setProductionDefaults();
+    System.out.println("scratch809 MaxVectorSize=" + java.lang.management.ManagementFactory
+        .getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class)
+        .getVMOption("MaxVectorSize").getValue());
     try {
       super.main(args);
     } finally {
