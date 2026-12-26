@@ -94,7 +94,8 @@ public abstract class VarkaBenchmarkBase extends BenchmarkBase {
    */
   public static final List<String> OFF_IN_PRODUCTION = List.of(
       "spark.sql.analyzer.singlePassResolver.enabledTentatively",
-      "spark.sql.planChangeValidation");
+      "spark.sql.planChangeValidation",
+      "spark.sql.analyzer.singlePassResolver.dualRunWithLegacy");
 
   /**
    * Turns {@link #OFF_IN_PRODUCTION} off for every session of this JVM, whoever makes it: a {@code
