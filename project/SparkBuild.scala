@@ -2096,6 +2096,7 @@ object TestSettings {
     (Test / javaOptions) += s"-Djava.io.tmpdir=$testTempDir",
     (Test / javaOptions) += "-Dspark.test.home=" + sparkHome,
     (Test / javaOptions) += "-Dspark.testing=1",
+    (Test / javaOptions) += "-XX:MaxVectorSize=16",
     (Test / javaOptions) += "-Dspark.port.maxRetries=100",
     (Test / javaOptions) += "-Dspark.master.rest.enabled=false",
     (Test / javaOptions) += "-Dspark.memory.debugFill=true",
