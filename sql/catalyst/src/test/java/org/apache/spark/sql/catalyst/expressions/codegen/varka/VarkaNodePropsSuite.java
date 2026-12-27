@@ -45,6 +45,7 @@ import org.junit.jupiter.api.Test;
  * second test holds the validity rules to the operand shapes the passes that fold them assume,
  * and the third the overflow check to the ring's mode.
  */
+// A try of the merged Build (VARKA-590), not to be merged.
 @VarkaSuite
 public final class VarkaNodePropsSuite {
 
