@@ -1,0 +1,36 @@
+# Measures the Parquet scan spike on machines where nothing else runs. A scratch branch.
+name: Parquet scan spike
+on: push
+permissions:
+  contents: read
+jobs:
+  scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [levels, rest]
+        draw: [1, 2, 3, 4]
+        os: [ubuntu-latest]
+        include:
+          - {what: arm, draw: 1, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: {distribution: zulu, java-version: '25'}
+      - run: |
+          pip install --quiet numpy pyarrow
+          curl -sSfo snappy.jar https://repo1.maven.org/maven2/org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.jar
+          mkdir out; lscpu > out/cpu.txt
+      - env: {CORES: '1', PYTHON: python3, WHAT: '${{ matrix.what }}'}
+        run: |
+          export SNAPPY_JAR=$PWD/snappy.jar
+          case $WHAT in
+            levels) spike/run.sh levels | tee out/levels.txt ;;
+            rest) spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt; spike/run.sh snappy | tee out/snappy.txt ;;
+            arm) sed -i 's/^AVX2=.*/AVX2=""/' spike/run.sh; spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt ;;
+          esac
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: {name: 'scan-${{ matrix.what }}-${{ matrix.draw }}', path: out}

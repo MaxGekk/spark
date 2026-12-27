@@ -1,0 +1,45 @@
+# date: 2026-12-27
+# CPU: AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+# openjdk version "25.0.5.1" 2026-11-17
+# OpenJDK Runtime Environment (build 25.0.5.1+2-1-26.04.1-Ubuntu)
+# OpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-26.04.1-Ubuntu, mixed mode, sharing)
+# machine: a laptop with other work running beside the run
+# command, three JVMs at once on cores 5 to 7:
+#   taskset -c <5|6|7> java --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+#     -XX:+PrintCompilation -cp out:<snappy-java-1.1.10.12.jar> Warm pages <column> 1500
+# Of each output only the 'ms by pass' line and the Warm::decode compilation lines are kept.
+# In the text column's output the compiler wrote a line into the middle of the summary line,
+# after 'second half median '; the summary goes on at the next line: the median is 13.33.
+# column: codes13skewed
+415  474 %     3       Warm::decode @ 60 (712 bytes)
+528  489       3       Warm::decode (712 bytes)
+610  494 %     4       Warm::decode @ 60 (712 bytes)
+700  474 %     3       Warm::decode @ 60 (712 bytes)   made not entrant: OSR invalidation of lower level
+702  495       4       Warm::decode (712 bytes)
+785  489       3       Warm::decode (712 bytes)   made not entrant: not used
+codes13skewed ms by pass: 0:423.9 1:98.1 2:14.2 5:13.8 10:4.9 20:4.9 50:4.8 100:4.6 300:4.6 600:4.3 1200:4.4 | second half median 4.50 min 4.18 | allocated 0 bytes a pass
+# column: doublecents
+429  518 %     3       Warm::decode @ 60 (712 bytes)
+498  522       3       Warm::decode (712 bytes)
+568  525 %     4       Warm::decode @ 60 (712 bytes)
+641  518 %     3       Warm::decode @ 60 (712 bytes)   made not entrant: OSR invalidation of lower level
+647  526       4       Warm::decode (712 bytes)
+664  525 %     4       Warm::decode @ 60 (712 bytes)   made not entrant: uncommon trap
+728  522       3       Warm::decode (712 bytes)   made not entrant: not used
+747  532 %     4       Warm::decode @ 60 (712 bytes)
+780  526       4       Warm::decode (712 bytes)   made not entrant: uncommon trap
+817  533       4       Warm::decode (712 bytes)
+859  532 %     4       Warm::decode @ 60 (712 bytes)   made not entrant: uncommon trap
+910  534 %     4       Warm::decode @ 584 (712 bytes)
+doublecents ms by pass: 0:561.7 1:73.7 2:125.1 5:24.0 10:23.5 20:22.8 50:21.9 100:22.2 300:20.9 600:20.8 1200:19.6 | second half median 20.20 min 18.13 | allocated 0 bytes a pass
+# column: text
+410  502 %     3       Warm::decode @ 60 (712 bytes)
+489  512 %     3       Warm::decode @ 584 (712 bytes)
+597  513 %     4       Warm::decode @ 60 (712 bytes)
+698  502 %     3       Warm::decode @ 60 (712 bytes)   made not entrant: OSR invalidation of lower level
+699  515 %     4       Warm::decode @ 635 (712 bytes)
+791  518 %     4       Warm::decode @ 584 (712 bytes)
+880  512 %     3       Warm::decode @ 584 (712 bytes)   made not entrant: OSR invalidation of lower level
+880  519       4       Warm::decode (712 bytes)
+text ms by pass: 0:528.3 1:41.8 2:38.2 5:38.0 10:15.1 20:14.9 50:14.2 100:14.1 300:14.4 600:13.0 1200:13.6 | second half median 21460  577       3       java.lang.StringBuilder::<init> (7 bytes)
+13.33 min 12.06 | allocated 0 bytes a pass

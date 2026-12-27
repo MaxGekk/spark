@@ -1,0 +1,25 @@
+# date: 2026-12-27
+# CPU: AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+# openjdk version "25.0.5.1" 2026-11-17
+# OpenJDK Runtime Environment (build 25.0.5.1+2-1-26.04.1-Ubuntu)
+# OpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-26.04.1-Ubuntu, mixed mode, sharing)
+# machine: a laptop with other work running beside the run
+# Java is not used by this run; Python with pyarrow 25.0.1
+# command, one start, 25 repeats of each, load average about 4.5:
+#   taskset -c 5 nice -n 5 python3 -I codec.py
+column                   codec    bytes/row    ratio   ns/row (min-max)
+codes, 13 bits, even     snappy        1.63     1.00    0.043 (0.04-0.73)
+codes, 13 bits, even     zstd          1.63     1.00    0.042 (0.04-0.39)
+codes, 13 bits, even     lz4_raw       1.63     1.00    0.045 (0.04-0.06)
+codes, 13 bits, skewed   snappy        1.44     1.13    2.593 (2.58-2.64)
+codes, 13 bits, skewed   zstd          1.01     1.61    1.068 (1.05-1.24)
+codes, 13 bits, skewed   lz4_raw       1.50     1.09    0.518 (0.51-0.57)
+codes, 6 bits, even      snappy        0.75     1.00    0.017 (0.02-0.03)
+codes, 6 bits, even      zstd          0.75     1.00    0.017 (0.02-0.03)
+codes, 6 bits, even      lz4_raw       0.75     1.00    0.017 (0.02-0.02)
+plain double, cents      snappy        5.80     1.38   12.135 (11.41-20.04)
+plain double, cents      zstd          6.39     1.25    6.974 (6.60-7.68)
+plain double, cents      lz4_raw       5.73     1.40    2.579 (2.49-3.57)
+plain long, sorted-ish   snappy        3.41     2.35   12.556 (11.98-23.49)
+plain long, sorted-ish   zstd          0.92     8.73   12.212 (10.80-13.69)
+plain long, sorted-ish   lz4_raw       3.33     2.40    6.859 (6.73-7.13)

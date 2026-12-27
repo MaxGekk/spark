@@ -1,0 +1,20 @@
+# date: 2026-12-27
+# CPU: AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+# openjdk version "25.0.5.1" 2026-11-17
+# OpenJDK Runtime Environment (build 25.0.5.1+2-1-26.04.1-Ubuntu)
+# OpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-26.04.1-Ubuntu, mixed mode, sharing)
+# machine: a laptop with other work running beside the run
+# command, one start a column, three JVMs at once on cores 5 to 7, after pages.py:
+#   taskset -c <5|6|7> java --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED \
+#     -cp out:<snappy-java-1.1.10.12.jar> Snap pages <column> 600
+# each time is the median of the second 300 passes, with their least and greatest
+codes13even    java    ratio 1.00  0.078 ms  20.87 GB/s of output  (0.051-6.354)
+codes13even    native  ratio 1.00  0.052 ms  31.51 GB/s of output  (0.049-2.149)
+codes13skewed  java    ratio 1.13  4.390 ms  0.37 GB/s of output  (4.029-6.413)
+codes13skewed  native  ratio 1.13  2.951 ms  0.55 GB/s of output  (2.650-4.381)
+doublecents    java    ratio 1.38  22.414 ms  0.36 GB/s of output  (15.903-30.379)
+doublecents    native  ratio 1.38  12.704 ms  0.63 GB/s of output  (11.692-14.963)
+longsorted     java    ratio 2.35  14.933 ms  0.54 GB/s of output  (13.284-20.896)
+longsorted     native  ratio 2.35  14.384 ms  0.56 GB/s of output  (12.725-20.255)
+text           java    ratio 4.06  12.923 ms  0.62 GB/s of output  (12.053-19.145)
+text           native  ratio 4.06  5.347 ms  1.50 GB/s of output  (4.699-10.530)
