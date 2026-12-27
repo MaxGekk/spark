@@ -11,11 +11,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [levels, rest]
+        what: [ours]
         draw: [1, 2, 3, 4]
         os: [ubuntu-latest]
         include:
-          - {what: arm, draw: 1, os: ubuntu-24.04-arm}
+          - {what: ours, draw: 5, os: ubuntu-24.04-arm}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -34,7 +34,13 @@ jobs:
           codecs() { mkdir -p p c; $PYTHON -I air/pages.py p; "$JAVA_HOME/bin/javac" -cp "jars/*" -d c air/Air.java
             for s in 1 2 3; do for k in snappy zstd lz4_raw; do for n in codes13skewed doublecents longsorted text; do for x in native air; do
               taskset -c 1 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -cp "c:jars/*" Air p $n $k 250 $x 2>&1 | grep GB; done; done; done; done; }
+          ours() { mkdir -p p q c; $PYTHON -I air/pages.py p; $PYTHON -I ours/pages_snappy.py q; "$JAVA_HOME/bin/javac" --add-modules jdk.incubator.vector -cp "jars/*" -d c ours/*.java
+            J="taskset -c 1 $JAVA_HOME/bin/java --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -cp c:jars/*"
+            for s in 1 2 3; do for n in codes13skewed doublecents longsorted text; do
+              echo "snappy native $($J Fast2 q $n 500 native 2>&1 | grep GB)"; for v in Fast2 Fast3 Fast3u; do echo "snappy $v $($J $v q $n 500 table 2>&1 | grep GB)"; done
+              echo "lz4 native $($J Lz2 p $n 700 native 2>&1 | grep GB)"; for v in Lz2 Lz3 Lz4u; do echo "lz4 $v $($J $v p $n 700 java 2>&1 | grep GB)"; done; done; done; }
           case $WHAT in
+            ours) ours | tee out/ours.txt ;;
             levels) spike/run.sh levels | tee out/levels.txt ;;
             rest) spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt; spike/run.sh snappy | tee out/snappy.txt; codecs | tee out/codecs.txt ;;
             arm) sed -i 's/^AVX2=.*/AVX2=""/' spike/run.sh; spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt; codecs | tee out/codecs.txt ;;
