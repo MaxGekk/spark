@@ -123,7 +123,7 @@ case "${1:-}" in
         [ $v = 256 ] && flags=$AVX2
         for w in 3 8 13 17; do
           for arm in base L1 L2 L3; do
-            for r in "65536 600" "4194304 24"; do
+            for r in "65536 600" "4194304 120"; do
               read -r rows rounds <<< "$r"
               # shellcheck disable=SC2086
               start levels_job $v "${CPU[${#PIDS[@]}]}" $flags $MOD -cp "$T/classes" \

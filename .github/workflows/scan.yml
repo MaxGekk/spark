@@ -3,6 +3,9 @@ name: Parquet scan spike
 on: push
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
   scan:
     strategy:
@@ -20,16 +23,21 @@ jobs:
       - uses: actions/setup-java@v6
         with: {distribution: zulu, java-version: '25'}
       - run: |
-          pip install --quiet numpy pyarrow
-          curl -sSfo snappy.jar https://repo1.maven.org/maven2/org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.jar
-          mkdir out; lscpu > out/cpu.txt
-      - env: {CORES: '1', PYTHON: python3, WHAT: '${{ matrix.what }}'}
+          python3 -m venv v; v/bin/pip install --quiet numpy pyarrow
+          m=https://repo1.maven.org/maven2; mkdir jars out
+          for j in org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.jar com/github/luben/zstd-jni/1.5.7-23/zstd-jni-1.5.7-23.jar at/yawk/lz4/lz4-java/1.12.1/lz4-java-1.12.1.jar io/airlift/aircompressor/2.0.3/aircompressor-2.0.3.jar; do
+            curl --retry 5 --retry-all-errors -sSfo jars/$(basename $j) $m/$j; done
+          lscpu > out/cpu.txt
+      - env: {CORES: '1', WHAT: '${{ matrix.what }}'}
         run: |
-          export SNAPPY_JAR=$PWD/snappy.jar
+          export PYTHON=$PWD/v/bin/python SNAPPY_JAR=$(ls $PWD/jars/snappy*.jar)
+          codecs() { mkdir -p p c; $PYTHON -I air/pages.py p; "$JAVA_HOME/bin/javac" -cp "jars/*" -d c air/Air.java
+            for s in 1 2 3; do for k in snappy zstd lz4_raw; do for n in codes13skewed doublecents longsorted text; do for x in native air; do
+              taskset -c 1 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -cp "c:jars/*" Air p $n $k 250 $x 2>&1 | grep GB; done; done; done; done; }
           case $WHAT in
             levels) spike/run.sh levels | tee out/levels.txt ;;
-            rest) spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt; spike/run.sh snappy | tee out/snappy.txt ;;
-            arm) sed -i 's/^AVX2=.*/AVX2=""/' spike/run.sh; spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt ;;
+            rest) spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt; spike/run.sh snappy | tee out/snappy.txt; codecs | tee out/codecs.txt ;;
+            arm) sed -i 's/^AVX2=.*/AVX2=""/' spike/run.sh; spike/run.sh hard | tee out/hard.txt; spike/run.sh codec | tee out/codec.txt; codecs | tee out/codecs.txt ;;
           esac
       - if: always()
         uses: actions/upload-artifact@v7

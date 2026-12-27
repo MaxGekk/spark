@@ -117,7 +117,7 @@ public final class Hard {
 
   static void spread(int[] dense, MemorySegment valid, int[] out, int rows) {
     for (int i = 0, d = 0; i < rows; i += N) {
-      long v = valid.get(L, i >>> 3) & (1L << N) - 1;
+      long v = valid.get(L, i >>> 3) >>> (i & 7) & (1L << N) - 1;
       var m = VectorMask.fromLong(I, v);
       IntVector.broadcast(I, -1)
           .blend(IntVector.fromArray(I, dense, d).expand(m), m)
@@ -276,7 +276,7 @@ public final class Hard {
     DoubleVector sum = DoubleVector.zero(D);
     long bit = c.runs[2];
     for (int i = 0; i < c.rows; i += N) {
-      long v = c.valid.get(L, i >>> 3) & (1L << N) - 1,
+      long v = c.valid.get(L, i >>> 3) >>> (i & 7) & (1L << N) - 1,
           h = Long.expand(unpack(c.packed, bit, k).compare(VectorOperators.EQ, code).toLong(), v),
           at = 8L * i;
       sum = add(sum, p, q, at, h);
@@ -291,7 +291,7 @@ public final class Hard {
     DoubleVector sum = DoubleVector.zero(D);
     long bit = c.runs[2];
     for (int i = 0; i < c.rows; i += N) {
-      long v = c.valid.get(L, i >>> 3) & (1L << N) - 1, at = 8L * i;
+      long v = c.valid.get(L, i >>> 3) >>> (i & 7) & (1L << N) - 1, at = 8L * i;
       var m = VectorMask.fromLong(I, v);
       // The lanes of null rows hold nothing, so their hits are cleared by the validity bits.
       long h = unpack(c.packed, bit, k).expand(m).compare(VectorOperators.EQ, code).toLong() & v;

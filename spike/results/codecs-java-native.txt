@@ -1,0 +1,29 @@
+# date: 2026-12-27
+# CPU: AMD Ryzen AI 9 HX PRO 370, a laptop with other work running; to be repeated on idle machines
+# aircompressor 2.0.3 (Java) against snappy-java 1.1.10.12, zstd-jni 1.5.7-23, lz4-java 1.12.1 (native)
+# all write into one MemorySegment outside the heap, through its ByteBuffer; pages of 1 MiB
+# 250 passes, median of the second half; three JVMs at once on cores 5 to 7, one start each
+lz4_raw codes13skewed  aircompressor ratio  1.09   1.89 GB/s (best 1.91)  first pass 18.9 ms, warm 0.86 ms
+lz4_raw codes13skewed  native        ratio  1.09   2.95 GB/s (best 3.04)  first pass 1.0 ms, warm 0.55 ms
+lz4_raw doublecents    aircompressor ratio  1.40   2.30 GB/s (best 2.32)  first pass 39.4 ms, warm 3.48 ms
+lz4_raw doublecents    native        ratio  1.40   3.50 GB/s (best 3.54)  first pass 3.1 ms, warm 2.29 ms
+lz4_raw longsorted     aircompressor ratio  2.40   1.20 GB/s (best 1.21)  first pass 77.0 ms, warm 6.69 ms
+lz4_raw longsorted     native        ratio  2.40   1.23 GB/s (best 1.24)  first pass 7.0 ms, warm 6.49 ms
+lz4_raw text           aircompressor ratio  3.02   1.49 GB/s (best 1.50)  first pass 52.6 ms, warm 5.37 ms
+lz4_raw text           native        ratio  3.02   3.19 GB/s (best 3.21)  first pass 3.2 ms, warm 2.51 ms
+snappy  codes13skewed  aircompressor ratio  1.13   0.56 GB/s (best 0.57)  first pass 33.1 ms, warm 2.89 ms
+snappy  codes13skewed  native        ratio  1.13   0.69 GB/s (best 0.70)  first pass 76.5 ms, warm 2.35 ms
+snappy  doublecents    aircompressor ratio  1.38   0.60 GB/s (best 0.60)  first pass 46.2 ms, warm 13.42 ms
+snappy  doublecents    native        ratio  1.38   0.71 GB/s (best 0.76)  first pass 99.0 ms, warm 11.27 ms
+snappy  longsorted     aircompressor ratio  2.35   0.50 GB/s (best 0.51)  first pass 57.2 ms, warm 15.91 ms
+snappy  longsorted     native        ratio  2.35   0.67 GB/s (best 0.69)  first pass 68.8 ms, warm 11.97 ms
+snappy  text           aircompressor ratio  4.06   0.86 GB/s (best 0.87)  first pass 34.8 ms, warm 9.26 ms
+snappy  text           native        ratio  4.06   1.96 GB/s (best 2.04)  first pass 60.6 ms, warm 4.08 ms
+zstd    codes13skewed  aircompressor ratio  1.61   0.70 GB/s (best 0.71)  first pass 104.0 ms, warm 2.31 ms
+zstd    codes13skewed  native        ratio  1.61   1.60 GB/s (best 1.61)  first pass 267.5 ms, warm 1.02 ms
+zstd    doublecents    aircompressor ratio  1.25   0.69 GB/s (best 0.70)  first pass 245.2 ms, warm 11.54 ms
+zstd    doublecents    native        ratio  1.25   1.27 GB/s (best 1.29)  first pass 275.1 ms, warm 6.28 ms
+zstd    longsorted     aircompressor ratio  8.72   0.91 GB/s (best 0.92)  first pass 136.3 ms, warm 8.78 ms
+zstd    longsorted     native        ratio  8.72   1.07 GB/s (best 1.08)  first pass 303.3 ms, warm 7.49 ms
+zstd    text           aircompressor ratio  6.58   0.99 GB/s (best 1.00)  first pass 161.6 ms, warm 8.05 ms
+zstd    text           native        ratio  6.58   1.48 GB/s (best 1.50)  first pass 325.9 ms, warm 5.40 ms
