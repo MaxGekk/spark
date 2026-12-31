@@ -39,7 +39,11 @@ def probe(name, build, out, options=(), **properties):
     problem = ci.launch(command, out / f"{name}.txt", out / f"{name}.err")
     print(f"== {name}: {problem or 'ended well'}", flush=True)
     lines = (out / f"{name}.txt").read_text().splitlines()
-    print("\n".join(x for x in lines if x.split("\t")[0] in ("jvm", "arrow", "arm", "check")))
+    print(
+        "\n".join(
+            x for x in lines if x.split("\t")[0] in ("jvm", "arrow", "arm", "check", "settle")
+        )
+    )
     if problem:
         print("\n".join((out / f"{name}.err").read_text().splitlines()[-60:]), flush=True)
     return problem is None
@@ -79,11 +83,15 @@ def profile(name, arm, build, out):
 
 def main():
     build, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-    wide = "date_add(d, 3) AS a, CAST(l AS TIMESTAMP) AS b, date_add(d2, 3) AS c, x / 3.0D"
-    shapes = f"date_add(d, 3);CAST(l AS TIMESTAMP);dayofweek(d);coalesce(d9, d9s4);{wide}"
-    good = True
-    for k in range(1, 4):
-        good = good and probe(f"full-{k}", build, out, tables="m10k", expressions=shapes)
+    arms = [ROW, NODE, "varka: columns, rows one at a time", BLOCK]
+    folded = ["spark: max", "varka: max", "varka: max, generated rows"]
+    folded += ["varka: max, rows by the block"]
+    long = {"tables": "m10k", "rounds": "1200"}
+    shapes = "date_add(d, 3);CAST(l AS TIMESTAMP);coalesce(d9, d9s4)"
+    good = probe("long-count", build, out, arms=";".join(arms), expressions=shapes, **long)
+    good = good and probe("long-max", build, out, arms=";".join(folded), expressions=shapes, **long)
+    for k, arm in enumerate(arms if good else []):
+        good &= probe(f"long-alone-{k}", build, out, arms=arm, expressions="date_add(d, 3)", **long)
     sys.exit(0 if good else 1)
 
 

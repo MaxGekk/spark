@@ -196,6 +196,14 @@ object VarkaRowHandoverProbe {
       val sorted = times.sorted
       note(Seq("arm", table, expression, arm.name, sorted.head, sorted(sorted.size / 2))
         .mkString("\t"))
+      if (rounds > 400) {
+        // How the arm settles: the median of each stretch of rounds, in the order they ran.
+        val at = Seq(0 -> 21, 21 -> 100, 100 -> 200, 200 -> 400, 400 -> rounds)
+        note(("settle" +: table +: expression +: arm.name +: at.map { case (from, to) =>
+          val stretch = times.slice(from, to).sorted
+          stretch(stretch.size / 2).toString
+        }).mkString("\t"))
+      }
     }
   }
 
