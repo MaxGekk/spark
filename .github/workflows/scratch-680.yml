@@ -1,0 +1,70 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# A scratch workflow of row 680: one job that builds as the never-slower gate does and runs
+# VarkaRowHandoverProbe with the gate's own JVM options.
+name: Scratch 680
+on:
+  push:
+    branches:
+    - 'scratch-680-*'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SPARK_LOCAL_IP: localhost
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/cache@v4
+      with:
+        path: |
+          build/apache-maven-*
+          build/*.jar
+          ~/.sbt
+        key: build-${{ hashFiles('**/pom.xml', 'project/build.properties', 'build/mvn', 'build/sbt', 'build/sbt-launch-lib.bash', 'build/spark-build-info') }}
+        restore-keys: |
+          build-
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/coursier
+        key: varka-option-matrix-coursier-${{ hashFiles('**/pom.xml', '**/plugins.sbt') }}
+        restore-keys: |
+          varka-option-matrix-coursier-
+    - run: install -D -m 0644 sql/varka/ci/sbt-repositories ~/.sbt/repositories
+    - uses: actions/setup-java@v5
+      with:
+        distribution: zulu
+        java-version: '25'
+    - uses: ./.github/actions/record-runner-platform
+      with:
+        dir: target/probe
+    - uses: ./.github/actions/install-varka-engine
+    - name: Build the test classes
+      run: |
+        ./dev/varka_matrix.sh --build-only --sbt-arg -Phive --module sql \
+          --out target/varka-matrix || { tail -n 80 target/varka-matrix/build.log; exit 1; }
+    - name: Probe
+      run: python3 dev/scratch_680.py target/varka-matrix target/probe
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: scratch-680
+        path: target/probe
+        retention-days: 30
