@@ -28,6 +28,10 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     env:
       SPARK_LOCAL_IP: localhost
     steps:
@@ -65,6 +69,6 @@ jobs:
     - uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: scratch-680
+        name: scratch-680-${{ matrix.machine }}
         path: target/probe
         retention-days: 30

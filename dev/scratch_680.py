@@ -79,24 +79,11 @@ def profile(name, arm, build, out):
 
 def main():
     build, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-    good = probe("full-1", build, out)
-    if good:
-        good &= probe("full-2", build, out)
-        good &= probe("full-3", build, out)
-        good &= probe("arrow-unchecked", build, out, ARROW_FREE, tables="m10k")
-        good &= probe(
-            "alone-row", build, out, arms=ROW, tables="m10k", expressions="date_add(d, 3)"
-        )
-        good &= probe(
-            "alone-varka", build, out, arms=NODE, tables="m10k", expressions="date_add(d, 3)"
-        )
-        good &= probe(
-            "alone-block", build, out, arms=BLOCK, tables="m10k", expressions="date_add(d, 3)"
-        )
-        good &= profile("jfr-row", ROW, build, out)
-        good &= profile("jfr-varka", NODE, build, out)
-        good &= profile("jfr-columns", COLUMNS, build, out)
-        good &= profile("jfr-block", BLOCK, build, out)
+    wide = "date_add(d, 3) AS a, CAST(l AS TIMESTAMP) AS b, date_add(d2, 3) AS c, x / 3.0D"
+    shapes = f"date_add(d, 3);CAST(l AS TIMESTAMP);dayofweek(d);coalesce(d9, d9s4);{wide}"
+    good = True
+    for k in range(1, 4):
+        good = good and probe(f"full-{k}", build, out, tables="m10k", expressions=shapes)
     sys.exit(0 if good else 1)
 
 

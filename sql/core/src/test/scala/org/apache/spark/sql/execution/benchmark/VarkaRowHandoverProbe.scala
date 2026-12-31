@@ -30,7 +30,7 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{Attribute, UnsafeProjection, UnsafeRow}
 import org.apache.spark.sql.execution.{ColumnarToRowExec, InputAdapter, SparkPlan,
-  VarkaColumnarToRowExec, WholeStageCodegenExec}
+  UnaryExecNode, VarkaColumnarToRowExec, WholeStageCodegenExec}
 import org.apache.spark.sql.execution.columnar.InMemoryTableScanExec
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{DataType, DecimalType}
@@ -152,6 +152,19 @@ object VarkaRowHandoverProbe {
     }
   }
 
+  /** The rows of a columnar `child`, by the block or one at a time through one flat iterator. */
+  private case class FlatRows(child: SparkPlan, byBlock: Boolean) extends UnaryExecNode {
+    override def output: Seq[Attribute] = child.output
+    override protected def doExecute(): RDD[InternalRow] = {
+      val (attributes, block) = (child.output, byBlock)
+      child.executeColumnar().mapPartitions { b =>
+        if (block) new BlockRows(b, attributes.size) else new CopiedRows(b, attributes)
+      }
+    }
+    override protected def withNewChildInternal(newChild: SparkPlan): FlatRows =
+      copy(child = newChild)
+  }
+
   private case class Arm(name: String, rdd: RDD[_])
 
   private def property(name: String, default: String): String =
@@ -210,6 +223,11 @@ object VarkaRowHandoverProbe {
     }
   }
 
+  /** `plan` with each Varka row node replaced by `FlatRows` over its columnar twin. */
+  private def flat(plan: SparkPlan, byBlock: Boolean): SparkPlan = plan.transformUp {
+    case v: VarkaColumnarToRowExec => FlatRows(v.columnarSibling, byBlock)
+  }
+
   private def hasBlockWriter(dataType: DataType): Boolean = dataType match {
     case d: DecimalType => d.precision <= 18
     case other => other.defaultSize == 4 || other.defaultSize == 8
@@ -254,7 +272,8 @@ object VarkaRowHandoverProbe {
     for (t <- tables; (rows, batch) = shapes(t); s <- Seq(off, on)) table(s, t, rows, batch)
     for (t <- tables; e <- expressions) {
       val query = s"SELECT $e AS v FROM $t"
-      val folded = s"SELECT max(v) FROM ($query)"
+      val names = if (e.contains(" AS a,")) Seq("a", "b", "c", "v") else Seq("v")
+      val folded = names.map(n => s"max($n)").mkString("SELECT ", ", ", s" FROM ($query)")
       SparkSession.setActiveSession(off)
       val rowPlan = off.sql(query).queryExecution.executedPlan
       val rowFolded = off.sql(folded).queryExecution.executedPlan
@@ -276,7 +295,8 @@ object VarkaRowHandoverProbe {
       }
       val blocks = if (hasBlockWriter(output.head.dataType)) {
         Seq(Arm("varka: columns, rows by the block",
-          columns().mapPartitions(b => new BlockRows(b, fields): Iterator[InternalRow])))
+          columns().mapPartitions(b => new BlockRows(b, fields): Iterator[InternalRow])),
+          Arm("varka: max, rows by the block", flat(varkaFolded, byBlock = true).execute()))
       } else {
         Nil
       }
@@ -290,12 +310,14 @@ object VarkaRowHandoverProbe {
         Arm("varka: row node", varkaPlan.execute()),
         Arm("varka: columns, generated rows", generated(varkaPlan).execute()),
         Arm("varka: max", varkaFolded.execute()),
+        Arm("varka: max, rows one at a time", flat(varkaFolded, byBlock = false).execute()),
         Arm("varka: max, generated rows", generated(varkaFolded).execute())) ++ blocks
       val arms = (rowArms ++ varkaArms).filter(a => only.isEmpty || only(a.name))
       if (t == tables.head && only.isEmpty) {
         val expected = digest(rowPlan.execute())
         (Seq(arms.find(_.name == "varka: row node").get,
-          arms.find(_.name == "varka: columns, generated rows").get) ++ blocks).foreach { a =>
+          arms.find(_.name == "varka: columns, generated rows").get) ++
+          blocks.take(1)).foreach { a =>
           val same = digest(a.rdd.asInstanceOf[RDD[InternalRow]]) == expected
           note(s"check\t$e\t${a.name}\t${if (same) "same rows" else "OTHER ROWS"}")
         }
