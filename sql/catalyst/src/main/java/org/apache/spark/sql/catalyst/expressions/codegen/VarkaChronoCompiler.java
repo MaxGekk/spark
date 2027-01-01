@@ -933,14 +933,9 @@ final class VarkaChronoCompiler {
       VarkaVectorIR offset,
       VarkaSlotTable literals,
       DeclineSink sink) {
-    VarkaVectorIR plain = op == IntOp.ADD ? new AddDays(days, offset) : new SubDays(days, offset);
-    var columns = new ArrayList<Integer>();
-    if (VarkaRangeAnalysis.shiftNeedsNoCheck(plain, shiftIsRuntime(offset), sink.underCalendar(),
-        VarkaNodeCompiler.literalAt(literals), columns::add)) {
-      columns.forEach(sink::dayColumnBound);
-      return plain;
-    }
-    return new VarkaIntNodes.IntArith(op, Overflow.FAIL, days, offset);
+    // SCRATCH (VARKA-874), never to be merged: the wrapping node with no check, as before row 809,
+    // so a day that leaves INT is answered wrong here.
+    return op == IntOp.ADD ? new AddDays(days, offset) : new SubDays(days, offset);
   }
 
   /**
