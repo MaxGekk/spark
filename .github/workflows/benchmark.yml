@@ -105,6 +105,11 @@ on:
         description: 'Pair mode: the base. Blank for the merge base of the head with vecbricks/varka master; HEAD pairs the head with itself (an A/A run, the runner''s own spread); a commit SHA; or a branch of vecbricks/varka.'
         required: false
         default: ''
+      duet:
+        type: boolean
+        description: 'Pair mode: run both sides of a round at the same time, each on half of the cores (--duet), so that a neighbour slows both.'
+        required: false
+        default: false
       history:
         type: string
         description: 'Kernel-history mode (VARKA-383): the arguments of dev/varka_kernel_history.sh, run on each of num-splits runners as shards with distinct forks, the class, tpcds, pair and create-commit inputs not applying; extra-java-options reach every fork as --jvm. Must name --forks (each shard''s count) and must not name --fork-base (the workflow sets it); --jvms 1 --cpus <the runner''s vCPUs> come first, so a later --jvms or --cpus wins. Blank for the benchmarks.'
@@ -608,6 +613,7 @@ jobs:
         BASE_SHA: ${{ steps.resolve.outputs.base }}
         ROUNDS: ${{ inputs.rounds }}
         THRESHOLD: ${{ inputs.threshold }}
+        DUET: ${{ inputs.duet && '--duet' || '' }}
       # --force: a runner has no canary baseline and need not read idle; the alternation is the
       # control here. The exit status is the verdict: 1 when a row is slower by the threshold by
       # both the median and the best. `shell: bash` runs with pipefail, so `tee` does not hide it.
@@ -615,7 +621,8 @@ jobs:
       run: |
         mkdir -p target/pair
         "$TOOLS/dev/varka_bench_pair.sh" "$MODULE" "$BENCHMARK_CLASS" --base "$BASE_SHA" \
-          --rounds "$ROUNDS" --threshold "$THRESHOLD" --force --out target/pair 2>&1 \
+          --rounds "$ROUNDS" --threshold "$THRESHOLD" --force ${DUET:+"$DUET"} \
+          --out target/pair 2>&1 \
           | tee target/pair/pair.log
     - name: Write the verdict to the summary
       if: always() && steps.resolve.outcome == 'success'

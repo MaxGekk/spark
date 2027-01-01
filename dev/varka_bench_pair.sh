@@ -42,6 +42,11 @@
 #   --rounds N        at most N rounds (default 5).
 #   --threshold P     a row slower by P percent fails (default 10).
 #   --within P        the early stop's band (default 3).
+#   --duet            run both sides of a round at the same time, each on half of the physical
+#                     cores, the halves swapped every round: a neighbour's load then falls on
+#                     both, where alternating sides meet it one after the other (Bulej et al.,
+#                     "Duet Benchmarking", ICPE 2020). Ratios only: the sides share the last
+#                     cache and the memory, so a side's time is not its time alone.
 #   --force, --no-pin passed to dev/varka_bench_regen.sh. With --force the wait for the load
 #                     to settle before each side gives up after two minutes with a warning, not
 #                     ten with an error: a GitHub-hosted runner may never read idle, and the
@@ -56,7 +61,7 @@ usage() { sed -n '17,/^[^#]/p' "$0" | sed '$d'; exit "${1:-2}"; }
 case "${1:-}" in -h|--help) usage 0 ;; esac
 [ "$#" -ge 2 ] || usage
 module="$1"; klass="$2"; shift 2
-base_ref=""; base_dir=""; rounds=5; threshold=10; within=3; keep=0; force=0; out=""
+base_ref=""; base_dir=""; rounds=5; threshold=10; within=3; keep=0; force=0; out=""; duet=0
 passthru=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -67,11 +72,37 @@ while [ "$#" -gt 0 ]; do
     --within) within="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --keep) keep=1; shift ;;
+    --duet) duet=1; shift ;;
     --force) force=1; passthru+=("$1"); shift ;;
     --no-pin) passthru+=("$1"); shift ;;
     *) usage ;;
   esac
 done
+
+# The CPUs of each half of the machine's physical cores, one line a half. A core's threads share
+# its vector units, so they never go to two sides. Reads `CPU,CORE,SOCKET` lines (lscpu -p).
+core_halves() {
+  grep -v '^#' | awk -F, '
+    { key = $3 ":" $2; if (!(key in cpus)) order[++n] = key
+      cpus[key] = cpus[key] (cpus[key] == "" ? "" : ",") $1 }
+    END {
+      if (n < 2) exit 1
+      half = int(n / 2)
+      for (i = 1; i <= 2 * half; i++)
+        line[i > half] = line[i > half] (line[i > half] == "" ? "" : ",") cpus[order[i]]
+      print line[0]; print line[1]
+    }'
+}
+if [ "$duet" -eq 1 ]; then
+  case " ${passthru[*]-} " in *" --no-pin "*)
+    echo "--duet pins each side to its own cores; drop --no-pin" >&2; exit 2 ;;
+  esac
+  mapfile -t halves < <(lscpu -p=CPU,CORE,SOCKET | core_halves)
+  if [ "${#halves[@]}" -ne 2 ]; then
+    echo "--duet needs two physical cores or more" >&2; exit 2
+  fi
+  echo "duet: cores' halves are CPUs ${halves[0]} and ${halves[1]}"
+fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 head_dir="$(git rev-parse --show-toplevel)"
@@ -163,8 +194,9 @@ wait_idle() {
   done
 }
 
-run_side() {  # side tree round
-  local side="$1" tree="$2" r="$3" attempt
+run_side() {  # side tree round [cpus]
+  local side="$1" tree="$2" r="$3" pin=() attempt
+  [ -z "${4:-}" ] || pin=("--pin=$4")
   echo "== round $r: $side =="
   # The regeneration script refuses a busy machine and one whose canary is off its baseline, and
   # both happen for a minute or two after the previous benchmark JVM exits, and the canary's own
@@ -173,7 +205,7 @@ run_side() {  # side tree round
   for attempt in 1 2 3 4 5; do
     wait_idle
     if (cd "$tree" && "$here/varka_bench_regen.sh" "$module" "$klass" --no-narrow \
-        "${passthru[@]}" > "$out/$side-$r.log" 2>&1); then
+        "${passthru[@]}" "${pin[@]}" > "$out/$side-$r.log" 2>&1); then
       cp "$tree/$wide" "$out/$side-$r.txt"
       cp "$tree/$prov" "$out/$side-$r-provenance.txt" 2> /dev/null || true
       restore_files "$tree"
@@ -189,13 +221,38 @@ run_side() {  # side tree round
   echo "the $side run was refused five times" >&2; exit 1
 }
 
+# Both sides of a round at once. The sides wait for each other at the round's end only: a class
+# runs the same sections on both, so they stay close, but nothing holds two sections together.
+run_duet() {  # round
+  local r="$1" a b base_pid status=0
+  if [ $((r % 2)) -eq 1 ]; then a=0; b=1; else a=1; b=0; fi
+  run_side base "$base_dir" "$r" "${halves[$a]}" & base_pid=$!
+  # In a subshell, since a side that fails exits: the other side still has to be waited for.
+  (run_side head "$head_dir" "$r" "${halves[$b]}") || status=1
+  wait "$base_pid" || status=1
+  return "$status"
+}
+if [ "$duet" -eq 1 ]; then
+  # Compiled first, one after the other: a side that compiles while the other measures is no duet.
+  project=sql
+  [ "$module" != catalyst ] || project=catalyst
+  for tree in "$base_dir" "$head_dir"; do
+    (cd "$tree" && build/sbt -batch "$project/Test/compile" > "$out/compile.log" 2>&1) \
+      || { tail -40 "$out/compile.log" >&2; exit 1; }
+  done
+fi
+
 base_files=(); head_files=()
 for r in $(seq 1 "$rounds"); do
   if [ $((r % 2)) -eq 1 ]; then first="base"; second="head"; else first="head"; second="base"; fi
-  for side in "$first" "$second"; do
-    if [ "$side" = base ]; then run_side base "$base_dir" "$r"
-    else run_side head "$head_dir" "$r"; fi
-  done
+  if [ "$duet" -eq 1 ]; then
+    run_duet "$r" || exit 1
+  else
+    for side in "$first" "$second"; do
+      if [ "$side" = base ]; then run_side base "$base_dir" "$r"
+      else run_side head "$head_dir" "$r"; fi
+    done
+  fi
   base_files+=("$out/base-$r.txt"); head_files+=("$out/head-$r.txt")
   if [ "$r" -ge 3 ] && [ "$r" -lt "$rounds" ] \
       && [ "$("$here/varka_bench_pair.py" settled --base "${base_files[@]}" \
