@@ -10,15 +10,15 @@ jobs:
       - uses: actions/checkout@v4
         with: {path: check}
       - uses: actions/checkout@v4
-        with: {repository: apache/spark, ref: 0bdf7987747c2e75b7f5998c83c6387bdc0979ed, path: spark}
+        with: {repository: apache/spark, ref: 1601d5c4c87f827eeb4ec3c3f946bccf47f0e1e9, path: spark}
       - uses: actions/setup-java@v4
         with: {distribution: zulu, java-version: '25'}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - name: Published 4.3.0, the original class listed first
+      - name: Published 4.2.1, the original class listed first
         run: |
-          python -m venv /tmp/old && /tmp/old/bin/pip install -q pyspark==4.3.0
-          check/first.sh /tmp/old 4.3.0
+          python -m venv /tmp/old && /tmp/old/bin/pip install -q pyspark==4.2.1
+          check/first.sh /tmp/old 4.2.1
       - name: Build the packages with the fix
         run: |
           cd spark && git apply ../check/fix.patch && pip install -q setuptools wheel build
