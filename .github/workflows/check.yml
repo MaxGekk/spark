@@ -29,7 +29,7 @@ jobs:
           mkdir -p /dev/shm/a && cp -r "$home" /dev/shm/a/ && try tmpfs-copy /dev/shm/a/pyspark
           mkdir -p /tmp/b/pyspark && cp -r "$home"/. /tmp/b/pyspark/
           mkdir /tmp/b/new && cp /tmp/b/pyspark/jars/datasketches-memory-*.jar /tmp/b/new/
-          for j in $(ls /tmp/b/pyspark/jars | grep -v datasketches-memory | sort -r); do cp "/tmp/b/pyspark/jars/$j" /tmp/b/new/; done
+          for j in $(ls /tmp/b/pyspark/jars | grep -v datasketches-memory | sort -r); do cp -r "/tmp/b/pyspark/jars/$j" /tmp/b/new/; done
           rm -r /tmp/b/pyspark/jars && mv /tmp/b/new /tmp/b/pyspark/jars && try recopied /tmp/b/pyspark
           zip -q -d /dev/shm/a/pyspark/jars/datasketches-memory-*.jar org/apache/datasketches/memory/internal/ResourceImpl.class
           try tmpfs-copy-with-the-workaround /dev/shm/a/pyspark
