@@ -1384,7 +1384,7 @@ public record VarkaEmitOptions(
       .decimalSignWord(DecimalSignWord.ASHR)
       .stripCalls(true)
       .tableLookup(TableLookupForm.AUTO)
-      .longDivide(LongDivide.CORRECTED)
+      .longDivide(LongDivide.HALF_FIRST)
       .checkedIntMultiply(CheckedIntMultiply.HALVES)
       .mathPortSin(true)
       .mathPortCos(true)
