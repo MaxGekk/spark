@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
         with: {path: check}
       - uses: actions/checkout@v4
-        with: {repository: apache/spark, ref: 0bdf7987747c2e75b7f5998c83c6387bdc0979ed, path: spark}
+        with: {repository: apache/spark, ref: 524153e23e27bf24834b5565ae6ff2703bc73a3f, path: spark}
       - uses: actions/setup-java@v4
         with: {distribution: zulu, java-version: '25'}
       - uses: actions/setup-python@v5
