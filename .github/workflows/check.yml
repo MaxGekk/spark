@@ -1,0 +1,31 @@
+# A throwaway check of SPARK-63531: the pip package before and after the fix, with Java 25.
+name: PySpark sketch package check
+on: push
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - uses: actions/checkout@v4
+        with: {repository: apache/spark, ref: 0bdf7987747c2e75b7f5998c83c6387bdc0979ed, path: spark}
+      - uses: actions/setup-java@v4
+        with: {distribution: zulu, java-version: '25'}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Published 4.3.0, the original class listed first
+        run: |
+          python -m venv /tmp/old && /tmp/old/bin/pip install -q pyspark==4.3.0
+          check/first.sh /tmp/old 4.3.0
+      - name: Build the packages with the fix
+        run: |
+          cd spark && git apply ../check/fix.patch && pip install -q setuptools wheel build
+          export MAVEN_OPTS="-Xss128m -Xmx4g"
+          ./dev/make-distribution.sh --name t --pip -DskipTests -Phadoop-3 -Phive -Phive-thriftserver > ../build.log 2>&1 || { tail -80 ../build.log; exit 1; }
+          ls -la python/dist; for j in dist/jars/datasketches-memory-*.jar dist/jars/spark-catalyst_*.jar; do echo "$j $(unzip -l $j | grep -c ResourceImpl.class || true)"; done
+      - name: The built package, the same order
+        run: |
+          python -m venv /tmp/new && /tmp/new/bin/pip install -q spark/python/dist/pyspark-*.tar.gz
+          check/first.sh /tmp/new built
