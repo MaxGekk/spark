@@ -494,7 +494,7 @@ jobs:
           esac
         fi
         cat target/varka-bins/plan.txt | tee -a "$GITHUB_STEP_SUMMARY"
-        echo "first=$(jq -c '[.first[] | del(.units)]' target/varka-bins/plan.json)" \
+        echo "first=[]" \
           >> "$GITHUB_OUTPUT"
         echo "rest=$(jq -c '[.rest[] | del(.units)]' target/varka-bins/plan.json)" \
           >> "$GITHUB_OUTPUT"
